@@ -1,0 +1,74 @@
+package rw.misic.parkingmanager.identity.models.database.parking_manager;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Index;
+import jakarta.persistence.Table;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.ToString;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import rw.misic.parkingmanager.utilities.models.database.BaseEntity;
+import tools.jackson.databind.JsonNode;
+
+import java.util.Date;
+
+@Entity
+@Table(
+        name = "user_sessions",
+        indexes = {
+                @Index(name = "ix_user_sessions_user_id", columnList = "user_id"),
+                @Index(name = "ix_user_sessions_username", columnList = "username"),
+                @Index(name = "ix_user_sessions_is_active", columnList = "is_active")
+        }
+)
+@Getter
+@Setter
+@ToString(callSuper = true)
+@NoArgsConstructor
+public class UserSession extends BaseEntity {
+
+    @Column(name = "user_id", nullable = false, length = 120)
+    private String userId;
+
+    @Column(name = "username", length = 150)
+    private String username;
+
+    /**
+     * Per-session HS256 signing secret, derived from device.id + sessionId at authentication time.
+     * Not exposed by the API; used by {@code UtilJwt.verify} when validating access tokens.
+     */
+    @Column(name = "session_secret", length = 255)
+    private String sessionSecret;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "deployment")
+    private JsonNode deployment;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "profile")
+    private JsonNode profile;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "role")
+    private JsonNode role;
+
+    @Column(name = "session_starts")
+    private Date sessionStarts;
+
+    @Column(name = "session_ends")
+    private Date sessionEnds;
+
+    @Column(name = "is_active", nullable = false)
+    private boolean active;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "session_tokens")
+    private JsonNode sessionTokens;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "device")
+    private JsonNode device;
+}

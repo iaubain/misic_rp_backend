@@ -1,0 +1,9 @@
+# Integration module defaults. One block per upstream — each integration owns
+# its own URL set. Cross-cutting Feign settings sit under `integrations.feign`.
+integrations:
+  feign:
+    connect-timeout-ms: ${INTEGRATIONS_FEIGN_CONNECT_TIMEOUT_MS:10000}
+    read-timeout-ms: ${INTEGRATIONS_FEIGN_READ_TIMEOUT_MS:30000}
+  misiclegacy:
+    authenticate-url: ${INTEGRATIONS_MISICLEGACY_AUTHENTICATE_URL:}
+    field-agent-url-template: ${INTEGRATIONS_MISICLEGACY_FIELD_AGENT_URL_TEMPLATE:}

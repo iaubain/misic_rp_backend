@@ -1,0 +1,57 @@
+# Database infrastructure config. Driven by env vars (see dev.env).
+# Fallbacks resolve to H2 in-memory so a fresh checkout boots without any DB running.
+database:
+  parking-manager:
+    pool-name-prefix: ${SPRING_DATASOURCE_HIKARI_POOL_NAME:pm}
+    write:
+      url: ${WRITE_SPRING_DATASOURCE_URL:jdbc:h2:mem:parkingmanager;MODE=LEGACY;DB_CLOSE_DELAY=-1}
+      username: ${WRITE_SPRING_DATASOURCE_USERNAME:sa}
+      password: ${WRITE_SPRING_DATASOURCE_PASSWORD:}
+      driver-class-name: ${WRITE_SPRING_DATASOURCE_DRIVER_CLASS_NAME:org.h2.Driver}
+      hikari:
+        minimum-idle: ${SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE:1}
+        maximum-pool-size: ${SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE:10}
+        connection-timeout-ms: ${SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT:30000}
+        idle-timeout-ms: ${SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT:600000}
+        max-lifetime-ms: ${SPRING_DATASOURCE_HIKARI_MAX_LIFETIME:1800000}
+        validation-timeout-ms: ${SPRING_DATASOURCE_HIKARI_VALIDATION_TIMEOUT:5000}
+        leak-detection-threshold-ms: 60000
+        initialization-fail-timeout-ms: 10000
+        connection-test-query: ${SPRING_DATASOURCE_HIKARI_CONNECTION_TEST_QUERY:}
+        schema: ${SPRING_DATASOURCE_HIKARI_SCHEMA:}
+      hibernate:
+        hibernate.dialect: ${SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT:org.hibernate.dialect.H2Dialect}
+        hibernate.hbm2ddl.auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:create-drop}
+        hibernate.show_sql: ${SPRING_JPA_PROPERTIES_HIBERNATE_SHOW_SQL:false}
+        hibernate.format_sql: ${SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL:false}
+        hibernate.jdbc.lob.non_contextual_creation: ${SPRING_JPA_PROPERTIES_HIBERNATE_JDBC_LOB_NON_CONTEXTUAL_CREATION:true}
+        hibernate.type.json_format_mapper: ${SPRING_JPA_PROPERTIES_HIBERNATE_TYPE_JSON_FORMAT_MAPPER:org.hibernate.type.format.jackson.Jackson3JsonFormatMapper}
+    read:
+      url: ${READ_SPRING_DATASOURCE_URL:jdbc:h2:mem:parkingmanager;MODE=LEGACY;DB_CLOSE_DELAY=-1}
+      username: ${READ_SPRING_DATASOURCE_USERNAME:sa}
+      password: ${READ_SPRING_DATASOURCE_PASSWORD:}
+      driver-class-name: ${READ_SPRING_DATASOURCE_DRIVER_CLASS_NAME:org.h2.Driver}
+      hikari:
+        minimum-idle: ${SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE:1}
+        maximum-pool-size: ${SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE:10}
+        connection-timeout-ms: ${SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT:30000}
+        idle-timeout-ms: ${SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT:600000}
+        max-lifetime-ms: ${SPRING_DATASOURCE_HIKARI_MAX_LIFETIME:1800000}
+        validation-timeout-ms: ${SPRING_DATASOURCE_HIKARI_VALIDATION_TIMEOUT:5000}
+        leak-detection-threshold-ms: 60000
+        initialization-fail-timeout-ms: 10000
+        connection-test-query: ${SPRING_DATASOURCE_HIKARI_CONNECTION_TEST_QUERY:}
+        schema: ${SPRING_DATASOURCE_HIKARI_SCHEMA:}
+      hibernate:
+        hibernate.dialect: ${SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT:org.hibernate.dialect.H2Dialect}
+        hibernate.hbm2ddl.auto: none
+        hibernate.show_sql: ${SPRING_JPA_PROPERTIES_HIBERNATE_SHOW_SQL:false}
+        hibernate.format_sql: ${SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL:false}
+        hibernate.jdbc.lob.non_contextual_creation: ${SPRING_JPA_PROPERTIES_HIBERNATE_JDBC_LOB_NON_CONTEXTUAL_CREATION:true}
+        hibernate.type.json_format_mapper: ${SPRING_JPA_PROPERTIES_HIBERNATE_TYPE_JSON_FORMAT_MAPPER:org.hibernate.type.format.jackson.Jackson3JsonFormatMapper}
+
+spring:
+  flyway:
+    enabled: false
+    locations: classpath:db/migration/parking_manager
+    baseline-on-migrate: true

@@ -1,0 +1,11 @@
+messagebroker:
+  kafka:
+    enabled: false
+
+management:
+  health:
+    kafka:
+      enabled: false
+
+# When messagebroker.kafka.enabled=true, Spring Boot auto-config uses:
+# spring.kafka.bootstrap-servers, spring.kafka.consumer.*, spring.kafka.producer.*

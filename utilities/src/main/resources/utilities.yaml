@@ -1,0 +1,3 @@
+utilities:
+  # Module-local defaults for shared utilities.
+  # Override by redeclaring the same key in application.yaml.

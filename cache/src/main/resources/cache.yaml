@@ -1,0 +1,29 @@
+cache:
+  distributed:
+    enabled: false
+  local:
+    enabled: false
+
+spring:
+  cache:
+    # Default to in-JVM ConcurrentMapCacheManager. Flip to `redis` when distributed cache is on.
+    type: ${SPRING_CACHE_TYPE:simple}
+  data:
+    redis:
+      repositories:
+        enabled: false
+  autoconfigure:
+    # Keep Redis auto-config out of the way until distributed cache is turned on.
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+
+management:
+  health:
+    redis:
+      enabled: false
+
+# When cache.distributed.enabled=true, Spring Boot auto-config uses:
+# spring.data.redis.host / port / password / database / ssl.enabled
+# For Valkey point the same properties at a Valkey endpoint — the Lettuce client is wire-compatible.
+# Flip spring.data.redis.repositories.enabled=true when you actually define @RedisHash entities.

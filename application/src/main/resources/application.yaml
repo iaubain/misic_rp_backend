@@ -1,0 +1,61 @@
+server:
+  port: ${APPLICATION_SERVER_PORT:8088}
+  servlet:
+    context-path: ${APPLICATION_SERVICE_CONTEXT:/}
+
+management:
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:${APPLICATION_SERVER_PORT:8088}}
+  endpoints:
+    web:
+      base-path: ${MANAGEMENT_ENDPOINTS_WEB_BASE_PATH:/management}
+      exposure:
+        include: ${MANAGEMENT_ENDPOINTS_EXPOSURE_INCLUDE:health,info,metrics,env,beans,mappings,configprops,loggers,threaddump}
+  endpoint:
+    health:
+      show-details: ${MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS:when_authorized}
+      probes:
+        enabled: true
+  info:
+    env:
+      enabled: true
+
+springdoc:
+  swagger-ui:
+    enabled: ${SPRINGDOC_SWAGGER_UI_ENABLED:true}
+    path: ${SPRINGDOC_SWAGGER_UI_PATH:/swagger-ui.html}
+    operations-sorter: alpha
+    tags-sorter: alpha
+  api-docs:
+    enabled: ${SPRINGDOC_API_DOCS_ENABLED:true}
+    path: ${SPRINGDOC_API_DOCS_PATH:/v3/api-docs}
+  show-actuator: false
+
+debug: ${APPLICATION_LOG_DEBUG_ENABLED:false}
+
+request:
+  base-data: ${REQUEST_BASE_DATA:}
+
+info:
+  app:
+    name: ${APPLICATION_SERVICE_NAME:ParkingManager}
+    version: ${APPLICATION_VERSION:0.0.1-SNAPSHOT}
+    description: ${APPLICATION_DESCRIPTION:Parking Manager service}
+
+spring:
+  application:
+    name: ${APPLICATION_SERVICE_NAME:ParkingManager}
+  jackson:
+    deserialization:
+      fail-on-null-for-primitives: false
+      fail-on-unknown-properties: false
+  config:
+    import:
+      - optional:classpath:utilities.yaml
+      - optional:classpath:database.yaml
+      - optional:classpath:cache.yaml
+      - optional:classpath:messagebroker.yaml
+      - optional:classpath:identity_provider.yaml
+      - optional:classpath:tariff.yaml
+      - optional:classpath:integrations.yaml
+      - optional:classpath:parking_operations.yaml

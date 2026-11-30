@@ -1,0 +1,7 @@
+identity:
+  auth:
+    allowed-role-ids: ${IDENTITY_AUTH_ALLOWED_ROLE_IDS:4}
+    access-token-ttl-minutes: ${IDENTITY_AUTH_ACCESS_TOKEN_TTL_MINUTES:30}
+    refresh-token-ttl-minutes: ${IDENTITY_AUTH_REFRESH_TOKEN_TTL_MINUTES:43200}
+    jwt-server-key: ${IDENTITY_JWT_SERVER_KEY:dev-only-change-me}
+    token-type: ${IDENTITY_AUTH_TOKEN_TYPE:Bearer}
