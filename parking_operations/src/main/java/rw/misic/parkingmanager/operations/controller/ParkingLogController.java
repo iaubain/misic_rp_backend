@@ -23,7 +23,7 @@ import rw.misic.parkingmanager.utilities.service.RequestBaseData;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/v1/operations/parking-logs")
+@RequestMapping("/api/v1/parkingManager/parking")
 @Tag(name = "ParkingLog", description = "park-in / park-out actions + queries")
 public class ParkingLogController {
 

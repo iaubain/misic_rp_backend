@@ -23,7 +23,7 @@ import rw.misic.parkingmanager.utilities.service.RequestBaseData;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/v1/identity")
+@RequestMapping("/api/v1/identityProvider/authentication")
 @Tag(name = "Authentication", description = "Phone + pin login, token refresh, logout")
 public class AuthenticationController {
 

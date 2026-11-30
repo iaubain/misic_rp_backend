@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/v1/identity/sessions")
+@RequestMapping("/api/v1/identityProvider/sessions")
 @Tag(name = "UserSession", description = "User session lifecycle")
 public class UserSessionController {
 

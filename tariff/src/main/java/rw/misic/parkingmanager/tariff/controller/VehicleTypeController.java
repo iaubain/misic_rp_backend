@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/v1/tariff/vehicle-types")
+@RequestMapping("/api/v1/tariff/vehicleType")
 @Tag(name = "VehicleType", description = "Vehicle type catalog")
 public class VehicleTypeController {
 

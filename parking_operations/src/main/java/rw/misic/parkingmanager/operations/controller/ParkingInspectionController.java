@@ -20,7 +20,7 @@ import rw.misic.parkingmanager.utilities.service.RequestBaseData;
 import java.util.Map;
 
 @RestController
-@RequestMapping("/api/v1/operations/inspections")
+@RequestMapping("/api/v1/parkingManager/inspection")
 @Tag(name = "ParkingInspection", description = "respond to inspection prompts")
 public class ParkingInspectionController {
 
