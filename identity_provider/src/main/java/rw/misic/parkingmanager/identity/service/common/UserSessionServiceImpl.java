@@ -6,6 +6,7 @@ import rw.misic.parkingmanager.identity.models.common.UserSessionDto;
 import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.identity.repository.read.parking_manager.UserSessionReadRepository;
 import rw.misic.parkingmanager.identity.repository.write.parking_manager.UserSessionWriteRepository;
+import rw.misic.parkingmanager.identity.service.event.SessionLogoutEvent;
 import rw.misic.parkingmanager.identity.service.event.SuccessfulAuthenticationEvent;
 import rw.misic.parkingmanager.utilities.service.AbstractCrudService;
 import rw.misic.parkingmanager.utilities.service.RequestBaseData;
@@ -87,6 +88,11 @@ public class UserSessionServiceImpl
     @Override
     protected String entityName() {
         return "UserSession";
+    }
+
+    @Override
+    public void killSession(RequestBaseData ctx, String sessionId) {
+        events.publishEvent(new SessionLogoutEvent(sessionId));
     }
 
     @Override
