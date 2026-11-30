@@ -11,6 +11,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import rw.misic.parkingmanager.utilities.api.ApiResponse;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException;
@@ -77,6 +78,13 @@ public class GlobalExceptionHandler {
                 : "UPSTREAM_ERROR";
         return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
                 .body(ApiResponse.error("upstream call failed", List.of(code)));
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error("no handler for " + ex.getHttpMethod() + " /" + ex.getResourcePath(),
+                        List.of("NOT_FOUND")));
     }
 
     @ExceptionHandler(Exception.class)

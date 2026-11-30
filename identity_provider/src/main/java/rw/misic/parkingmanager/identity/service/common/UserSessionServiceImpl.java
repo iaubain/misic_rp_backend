@@ -9,6 +9,8 @@ import rw.misic.parkingmanager.identity.repository.write.parking_manager.UserSes
 import rw.misic.parkingmanager.identity.service.event.SuccessfulAuthenticationEvent;
 import rw.misic.parkingmanager.utilities.service.AbstractCrudService;
 import rw.misic.parkingmanager.utilities.service.RequestBaseData;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Date;
 
@@ -48,7 +50,7 @@ public class UserSessionServiceImpl
         s.setSessionEnds(request.sessionEnds());
         s.setActive(request.active() == null || request.active());
         s.setSessionTokens(request.sessionTokens());
-        s.setDevice(request.device());
+        s.setDevice(extractFirebaseToken(request.device(), s));
         return s;
     }
 
@@ -63,7 +65,23 @@ public class UserSessionServiceImpl
         if (request.sessionEnds() != null) existing.setSessionEnds(request.sessionEnds());
         if (request.active() != null) existing.setActive(request.active());
         if (request.sessionTokens() != null) existing.setSessionTokens(request.sessionTokens());
-        if (request.device() != null) existing.setDevice(request.device());
+        if (request.device() != null) existing.setDevice(extractFirebaseToken(request.device(), existing));
+    }
+
+    /**
+     * The device payload may carry {@code firebaseToken} — pull it out into its own column
+     * and strip it from the JSON so responses echoing the device block don't leak it.
+     */
+    private static JsonNode extractFirebaseToken(JsonNode device, UserSession target) {
+        if (device == null) return null;
+        JsonNode fb = device.get("firebaseToken");
+        if (fb != null && !fb.isNull()) {
+            target.setFirebaseToken(fb.asString());
+            if (device instanceof ObjectNode obj) {
+                obj.remove("firebaseToken");
+            }
+        }
+        return device;
     }
 
     @Override

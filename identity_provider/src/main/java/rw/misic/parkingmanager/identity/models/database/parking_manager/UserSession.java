@@ -1,5 +1,6 @@
 package rw.misic.parkingmanager.identity.models.database.parking_manager;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Index;
@@ -71,4 +72,13 @@ public class UserSession extends BaseEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "device")
     private JsonNode device;
+
+    /**
+     * FCM registration token used by the server to push notifications (inspection prompts,
+     * async events). Lifted out of the {@code device} JSON on upsert so API responses can
+     * safely echo the device block while keeping the token hidden ({@link JsonProperty.Access#WRITE_ONLY}).
+     */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    @Column(name = "firebase_token", length = 500)
+    private String firebaseToken;
 }
