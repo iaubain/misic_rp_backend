@@ -15,11 +15,14 @@ import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
 import rw.misic.parkingmanager.operations.models.common.ParkOutRequest;
 import rw.misic.parkingmanager.operations.models.common.ParkingStatus;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
+import rw.misic.parkingmanager.operations.models.database.parking_manager.PlatePattern;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
+import rw.misic.parkingmanager.operations.repository.read.parking_manager.PlatePatternReadRepository;
 import rw.misic.parkingmanager.operations.repository.write.parking_manager.ParkingLogWriteRepository;
 import rw.misic.parkingmanager.operations.service.event.DuplicateActiveParkDetectedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkInInitiatedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkOutInitiatedEvent;
+import rw.misic.parkingmanager.utilities.UtilPlateSanitizer;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
@@ -28,7 +31,10 @@ import rw.misic.parkingmanager.utilities.service.RequestBaseData;
 
 import java.time.Duration;
 import java.util.Date;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 @Service
 public class ParkingLogServiceImpl implements ParkingLogService {
@@ -36,11 +42,13 @@ public class ParkingLogServiceImpl implements ParkingLogService {
     private static final Logger log = LoggerFactory.getLogger(ParkingLogServiceImpl.class);
 
     private static final int CONDUCTOR_ROLE_ID = 4;
+    private static final String BYPASS_COUNTRY_CODE = "OTHER";
 
     private final ParkingLogWriteRepository writeRepo;
     private final ParkingLogReadRepository readRepo;
     private final UserSessionReadRepository sessionReadRepo;
     private final UserSessionLookupService sessionLookup;
+    private final PlatePatternReadRepository patternRepo;
     private final ApplicationEventPublisher events;
     private final ParkingOperationsProperties props;
 
@@ -49,6 +57,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
             ParkingLogReadRepository readRepo,
             UserSessionReadRepository sessionReadRepo,
             UserSessionLookupService sessionLookup,
+            PlatePatternReadRepository patternRepo,
             ApplicationEventPublisher events,
             ParkingOperationsProperties props
     ) {
@@ -56,6 +65,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         this.readRepo = readRepo;
         this.sessionReadRepo = sessionReadRepo;
         this.sessionLookup = sessionLookup;
+        this.patternRepo = patternRepo;
         this.events = events;
         this.props = props;
     }
@@ -65,13 +75,19 @@ public class ParkingLogServiceImpl implements ParkingLogService {
     public ParkingLog parkIn(RequestBaseData ctx, ParkInRequest request) {
         UserSession session = requireSession(request.parkInSessionId());
 
+        String plate = UtilPlateSanitizer.sanitize(request.vehicleNumberPlate());
+        if (plate == null) {
+            throw ApplicationException.badRequest("PLATE_INVALID",
+                    "vehicleNumberPlate must contain at least one alphanumeric character");
+        }
+        validatePlateAgainstCountry(plate, request.countryCode());
+
         Optional<ParkingLog> existing = readRepo
-                .findFirstByVehicleNumberPlateAndStatusOrderByParkInTimeDesc(
-                        request.vehicleNumberPlate(), ParkingStatus.ONGOING);
+                .findFirstByVehicleNumberPlateAndStatusOrderByParkInTimeDesc(plate, ParkingStatus.ONGOING);
 
         Date now = new Date();
         ParkingLog entity = new ParkingLog();
-        entity.setVehicleNumberPlate(request.vehicleNumberPlate());
+        entity.setVehicleNumberPlate(plate);
         entity.setVehicleType(request.vehicleType());
         entity.setParkInSession(session);
         entity.setParkInTime(now);
@@ -82,9 +98,9 @@ public class ParkingLogServiceImpl implements ParkingLogService {
             entity.setStatus(ParkingStatus.VERIFICATION_REQUIRED);
             ParkingLog saved = writeRepo.save(entity);
             events.publishEvent(new DuplicateActiveParkDetectedEvent(
-                    existing.get().getId(), saved.getId(), request.vehicleNumberPlate()));
+                    existing.get().getId(), saved.getId(), plate));
             log.info("park-in[{}]: plate {} has active log {}, created VERIFICATION_REQUIRED {}",
-                    saved.getId(), request.vehicleNumberPlate(), existing.get().getId(), saved.getId());
+                    saved.getId(), plate, existing.get().getId(), saved.getId());
             return saved;
         }
 
@@ -93,7 +109,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         ParkingLog saved = writeRepo.save(entity);
         events.publishEvent(new ParkInInitiatedEvent(saved.getId(), request.vehicleType()));
         log.info("park-in[{}]: plate {} ongoing, next inspection at {}",
-                saved.getId(), request.vehicleNumberPlate(), saved.getNextInspectionDue());
+                saved.getId(), plate, saved.getNextInspectionDue());
         return saved;
     }
 
@@ -141,6 +157,54 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         PageResponse<ParkingLog> page = readRepo.filter(filter);
         page.getContent().forEach(this::touchLazy);
         return page;
+    }
+
+    /**
+     * Validate a sanitized plate against the PlatePattern catalog for its country.
+     * <ul>
+     *   <li>Null / blank country → skip (operator discretion).</li>
+     *   <li>{@value #BYPASS_COUNTRY_CODE} sentinel → skip (matches mobile 'Others' behaviour).</li>
+     *   <li>Unknown country → 400 PLATE_COUNTRY_UNKNOWN (fail closed; forces ops to seed the catalog).</li>
+     *   <li>Empty patterns array → skip (catalog entry marks the country as pass-through).</li>
+     *   <li>At least one pattern matches → ok.</li>
+     *   <li>No pattern matches → 400 PLATE_PATTERN_MISMATCH.</li>
+     * </ul>
+     * Patterns are OR-joined into a single alternation for a single regex compile per call;
+     * callers downstream never re-run this check.
+     */
+    private void validatePlateAgainstCountry(String sanitizedPlate, String countryCode) {
+        if (countryCode == null || countryCode.isBlank()) return;
+        String code = countryCode.trim().toUpperCase(Locale.ROOT);
+        if (BYPASS_COUNTRY_CODE.equals(code)) return;
+
+        PlatePattern catalog = patternRepo.findByCountryCode(code)
+                .orElseThrow(() -> ApplicationException.badRequest("PLATE_COUNTRY_UNKNOWN",
+                        "no plate-pattern catalog entry for country " + code));
+
+        if (catalog.getPatterns() == null || !catalog.getPatterns().isArray() || catalog.getPatterns().isEmpty()) {
+            return; // pass-through country (empty catalog) — mirrors mobile semantics
+        }
+
+        StringBuilder alt = new StringBuilder();
+        for (int i = 0; i < catalog.getPatterns().size(); i++) {
+            String p = catalog.getPatterns().get(i).asString();
+            if (p == null || p.isBlank()) continue;
+            if (!alt.isEmpty()) alt.append('|');
+            alt.append("(?:").append(p).append(')');
+        }
+        if (alt.isEmpty()) return;
+
+        Pattern compiled;
+        try {
+            compiled = Pattern.compile(alt.toString());
+        } catch (PatternSyntaxException ex) {
+            log.warn("plate-pattern catalog for {} contains invalid regex, skipping validation: {}", code, ex.getMessage());
+            return;
+        }
+        if (!compiled.matcher(sanitizedPlate).matches()) {
+            throw ApplicationException.badRequest("PLATE_PATTERN_MISMATCH",
+                    "plate '" + sanitizedPlate + "' does not match any " + code + " pattern");
+        }
     }
 
     /** Materialize lazy relations (including Tariff → VehicleType) before the TX closes. */

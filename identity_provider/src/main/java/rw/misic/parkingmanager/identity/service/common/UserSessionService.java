@@ -16,4 +16,11 @@ public interface UserSessionService extends CrudService<UserSession, String, Use
      * Idempotent: a non-existent sessionId is a no-op.
      */
     void killSession(RequestBaseData ctx, String sessionId);
+
+    /**
+     * Rotate the FCM registration token on an existing session (no re-auth required).
+     * The field is WRITE_ONLY on serialization — responses echo the session with the
+     * token hidden.
+     */
+    UserSession updateFirebaseToken(RequestBaseData ctx, String sessionId, String firebaseToken);
 }

@@ -1,8 +1,15 @@
 package rw.misic.parkingmanager.identity.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.PatchMapping;
+import rw.misic.parkingmanager.identity.models.common.UpdateFirebaseTokenRequest;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -64,10 +71,20 @@ public class UserSessionController {
                     + "sessionEnds stamped, cache evicted. A user may only kill their own session; cross-user "
                     + "kills return 403. Idempotent on unknown ids."
     )
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+                    description = "Kill scheduled — the async listener will flip the session to inactive",
+                    content = @Content(schema = @Schema(implementation = ApiResponse.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
+                    description = "Missing / invalid Authorization or X-Device-Id header"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                    description = "Caller's sid does not match the path id (SESSION_KILL_NOT_OWNER)")
+    })
     @RequiresValidToken
     @PostMapping("/{id}/kill")
     public ApiResponse<Void> kill(
             @RequestHeader Map<String, String> headers,
+            @Parameter(description = "Session id to kill. Must equal the caller's own sid.", example = "9ea3f8c1-…")
             @PathVariable String id,
             HttpServletRequest request
     ) {
@@ -78,5 +95,38 @@ public class UserSessionController {
         }
         service.killSession(RequestBaseData.fromHeaders(headers), id);
         return ApiResponse.ok(null, "session kill scheduled");
+    }
+
+    @Operation(
+            summary = "Rotate the caller's FCM registration token",
+            description = "Lets the mobile client push a fresh firebase token without re-authenticating. "
+                    + "The target session is the one encoded in the Bearer token (sid claim) — the caller "
+                    + "cannot rotate anyone else's token. The field is write-only, so the response echoes "
+                    + "the session with the token hidden."
+    )
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+                    description = "Token rotated; subsequent notifications use the new token",
+                    content = @Content(schema = @Schema(implementation = UserSession.class))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
+                    description = "Missing / invalid Authorization or X-Device-Id header"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
+                    description = "Session referenced by the token no longer exists")
+    })
+    @RequiresValidToken
+    @PatchMapping("/firebase-token")
+    public ApiResponse<UserSession> updateFirebaseToken(
+            @RequestHeader Map<String, String> headers,
+            @Valid @RequestBody UpdateFirebaseTokenRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        String callerSid = (String) httpRequest.getAttribute(TokenValidationInterceptor.ATTR_SESSION_ID);
+        if (callerSid == null || callerSid.isBlank()) {
+            // Belt-and-braces: @RequiresValidToken should have populated this.
+            throw ApplicationException.unauthorized("SESSION_SID_MISSING",
+                    "token did not resolve to a session id");
+        }
+        return ApiResponse.ok(service.updateFirebaseToken(
+                RequestBaseData.fromHeaders(headers), callerSid, request.firebaseToken()));
     }
 }

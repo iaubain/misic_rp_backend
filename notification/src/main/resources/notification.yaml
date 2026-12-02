@@ -1,0 +1,17 @@
+notification:
+  refresh-interval-ms: ${NOTIFICATION_REFRESH_INTERVAL_MS:30000}
+  retry:
+    lookback-minutes: ${NOTIFICATION_RETRY_LOOKBACK_MINUTES:30}
+    max-attempts: ${NOTIFICATION_RETRY_MAX_ATTEMPTS:12}
+    scheduler-fixed-delay-ms: ${NOTIFICATION_RETRY_SCHEDULER_DELAY_MS:60000}
+    batch-size: ${NOTIFICATION_RETRY_BATCH_SIZE:100}
+  archive:
+    cron: ${NOTIFICATION_ARCHIVE_CRON:0 0 2 * * *}
+    older-than-minutes: ${NOTIFICATION_ARCHIVE_OLDER_THAN_MINUTES:60}
+    batch-size: ${NOTIFICATION_ARCHIVE_BATCH_SIZE:500}
+  dispatch-api:
+    enabled: ${NOTIFICATION_DISPATCH_API_ENABLED:true}
+  listener:
+    # Glob patterns: * (one segment), ** (any trailing). Expand to subscribe to additional
+    # event namespaces — producers must still fire a NotificationRequest payload.
+    types: ${NOTIFICATION_LISTENER_TYPES:notification.*}

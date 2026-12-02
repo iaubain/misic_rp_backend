@@ -8,6 +8,7 @@ import rw.misic.parkingmanager.identity.repository.read.parking_manager.UserSess
 import rw.misic.parkingmanager.identity.repository.write.parking_manager.UserSessionWriteRepository;
 import rw.misic.parkingmanager.identity.service.event.SessionLogoutEvent;
 import rw.misic.parkingmanager.identity.service.event.SuccessfulAuthenticationEvent;
+import rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException;
 import rw.misic.parkingmanager.utilities.service.AbstractCrudService;
 import rw.misic.parkingmanager.utilities.service.RequestBaseData;
 import tools.jackson.databind.JsonNode;
@@ -21,14 +22,17 @@ public class UserSessionServiceImpl
         implements UserSessionService {
 
     private final ApplicationEventPublisher events;
+    private final UserSessionLookupService lookup;
 
     public UserSessionServiceImpl(
             UserSessionWriteRepository writeRepo,
             UserSessionReadRepository readRepo,
-            ApplicationEventPublisher events
+            ApplicationEventPublisher events,
+            UserSessionLookupService lookup
     ) {
         super(writeRepo, readRepo, readRepo);
         this.events = events;
+        this.lookup = lookup;
     }
 
     @Override
@@ -93,6 +97,18 @@ public class UserSessionServiceImpl
     @Override
     public void killSession(RequestBaseData ctx, String sessionId) {
         events.publishEvent(new SessionLogoutEvent(sessionId));
+    }
+
+    @Override
+    public UserSession updateFirebaseToken(RequestBaseData ctx, String sessionId, String firebaseToken) {
+        UserSession s = writeRepo.findById(sessionId)
+                .orElseThrow(() -> ResourceNotFoundException.of("UserSession", sessionId));
+        s.setFirebaseToken(firebaseToken);
+        stampUpdated(s, ctx);
+        UserSession saved = writeRepo.save(s);
+        // SessionPrincipal (cached) carries firebaseToken → evict so the next lookup sees the rotation.
+        lookup.evict(sessionId);
+        return saved;
     }
 
     @Override

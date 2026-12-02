@@ -59,3 +59,4 @@ spring:
       - optional:classpath:tariff.yaml
       - optional:classpath:integrations.yaml
       - optional:classpath:parking_operations.yaml
+      - optional:classpath:notification.yaml

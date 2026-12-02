@@ -37,7 +37,8 @@ public class UserSessionLookupService {
                 readString(s.getRole(), "name"),
                 readString(s.getProfile(), "names"),
                 readString(s.getProfile(), "msisdn"),
-                s.isActive()
+                s.isActive(),
+                s.getFirebaseToken()
         );
     }
 

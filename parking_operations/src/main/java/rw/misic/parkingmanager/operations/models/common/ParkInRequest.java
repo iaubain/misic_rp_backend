@@ -14,6 +14,15 @@ public record ParkInRequest(
 
         @NotBlank(message = "parkInSessionId is required")
         @Schema(description = "UserSession.id of the conductor performing park-in")
-        String parkInSessionId
+        String parkInSessionId,
+
+        @Schema(
+                example = "RW",
+                description = "ISO 3166-1 alpha-2 country code the plate belongs to. The server looks up the "
+                        + "PlatePattern catalog for this country and validates the sanitized plate against "
+                        + "its regex list. Pass 'OTHER' or omit to bypass server-side validation (operator "
+                        + "discretion — same as mobile-side 'Others' selection)."
+        )
+        String countryCode
 ) {
 }

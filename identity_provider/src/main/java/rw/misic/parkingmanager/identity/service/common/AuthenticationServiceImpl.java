@@ -139,6 +139,11 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         session.setRole(UtilSerializer.toJsonNode(roleSnapshot));
         session.setDeployment(UtilSerializer.toJsonNode(deploymentSnapshot));
         session.setDevice(UtilSerializer.toJsonNode(request.device()));
+        // firebaseToken is @JsonProperty(WRITE_ONLY) on DeviceInfo, so it's stripped from the
+        // device JsonNode above. Capture it explicitly onto the dedicated column.
+        if (request.device().firebaseToken() != null && !request.device().firebaseToken().isBlank()) {
+            session.setFirebaseToken(request.device().firebaseToken());
+        }
         session.setSessionTokens(buildTokensNode(props.getTokenType(), accessToken, refreshToken, ttlSec));
         session.setSessionStarts(new Date());
         session.setActive(true);

@@ -59,6 +59,14 @@
             <groupId>rw.misic</groupId>
             <artifactId>identity_provider</artifactId>
         </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>identity-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>notification-util</artifactId>
+        </dependency>
     </dependencies>
 
 </project>
