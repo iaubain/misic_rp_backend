@@ -3,6 +3,8 @@ package rw.misic.parkingmanager.notification.service.loader;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import rw.misic.parkingmanager.notification.models.database.parking_manager.NotificationTemplate;
@@ -10,53 +12,145 @@ import rw.misic.parkingmanager.notification.repository.read.parking_manager.Noti
 import rw.misic.parkingmanager.notification.repository.write.parking_manager.NotificationTemplateWriteRepository;
 import rw.misic.parkingmanager.utilities.UtilSerializer;
 
+import javax.sql.DataSource;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
 /**
- * Seeds the canonical {@code INSPECTION_CALL} template if the row is absent. Idempotent:
- * on every startup the read path short-circuits once the row exists, so operators can
- * safely edit the template via {@code /api/v1/notification/template} without having
- * their changes clobbered on the next boot.
+ * Seeds the canonical set of notification templates on startup if missing. Idempotent —
+ * an existing row with the same {@code name} is left untouched so operator edits via
+ * {@code /api/v1/notification/template} survive restarts.
+ *
+ * <p>Pair with {@link NotificationTemplateHealthIndicator} to surface drift on
+ * {@code /management/health} (missing rows, disabled flag, etc.).
  */
 @Component
 public class NotificationTemplateSeeder {
 
     private static final Logger log = LoggerFactory.getLogger(NotificationTemplateSeeder.class);
 
-    public static final String INSPECTION_CALL = "INSPECTION_CALL";
+    /** Canonical set — shared with the health indicator so there's one source of truth. */
+    public static final List<Default> DEFAULTS = List.of(
+            new Default(
+                    "INSPECTION_CALL",
+                    "Inspection required",
+                    "Please confirm vehicle ${plate} is still in parking",
+                    List.of("FIREBASE", "KAFKA"),
+                    linked(Map.entry("priority", "HIGH"),
+                           Map.entry("ttl", "86400s"),
+                           Map.entry("data", linked(
+                                   Map.entry("event_id", "${eventId}"),
+                                   Map.entry("parking_log_id", "${parkingLogId}"),
+                                   Map.entry("vehicle_plate", "${plate}"))))
+            ),
+            new Default(
+                    "PARK_IN_CONFIRMATION",
+                    "Vehicle parked in",
+                    "Vehicle ${plate} parked in at ${time}. Tariff: ${tariff}",
+                    List.of("FIREBASE"),
+                    linked(Map.entry("priority", "NORMAL"),
+                           Map.entry("ttl", "3600s"),
+                           Map.entry("data", linked(
+                                   Map.entry("event_id", "${eventId}"),
+                                   Map.entry("parking_log_id", "${parkingLogId}"),
+                                   Map.entry("vehicle_plate", "${plate}"))))
+            ),
+            new Default(
+                    "PARK_OUT_COMPLETED",
+                    "Parking receipt",
+                    "Vehicle ${plate} parked out at ${time}. Total charge: ${amount} RWF",
+                    List.of("FIREBASE", "KAFKA"),
+                    linked(Map.entry("priority", "NORMAL"),
+                           Map.entry("ttl", "86400s"),
+                           Map.entry("data", linked(
+                                   Map.entry("event_id", "${eventId}"),
+                                   Map.entry("parking_log_id", "${parkingLogId}"),
+                                   Map.entry("vehicle_plate", "${plate}"),
+                                   Map.entry("amount", "${amount}"))))
+            ),
+            new Default(
+                    "SESSION_LOGGED_OUT",
+                    "Signed out",
+                    "Your session was ended. Sign in again if this wasn't you.",
+                    List.of("FIREBASE"),
+                    linked(Map.entry("priority", "HIGH"),
+                           Map.entry("ttl", "86400s"),
+                           Map.entry("data", linked(
+                                   Map.entry("event_id", "${eventId}"),
+                                   Map.entry("session_id", "${sessionId}"))))
+            )
+    );
 
     private final NotificationTemplateReadRepository readRepo;
     private final NotificationTemplateWriteRepository writeRepo;
+    private final JdbcTemplate jdbc;
 
     public NotificationTemplateSeeder(
             NotificationTemplateReadRepository readRepo,
-            NotificationTemplateWriteRepository writeRepo
+            NotificationTemplateWriteRepository writeRepo,
+            @Qualifier("parkingManagerWriteDataSource") DataSource writeDs
     ) {
         this.readRepo = readRepo;
         this.writeRepo = writeRepo;
+        this.jdbc = new JdbcTemplate(writeDs);
     }
 
     @PostConstruct
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public void seedIfMissing() {
-        if (readRepo.findByName(INSPECTION_CALL).isPresent()) {
-            log.debug("template {} already exists — skip seed", INSPECTION_CALL);
-            return;
+        int created = 0;
+        int revived = 0;
+        int skipped = 0;
+        for (Default d : DEFAULTS) {
+            // Live row? skip.
+            if (readRepo.findByName(d.name()).isPresent()) {
+                skipped++;
+                continue;
+            }
+            // Soft-deleted row exists? revive it instead of inserting (would collide on the unique name).
+            // Done via native UPDATE because entities loaded past the @SQLRestriction filter come back
+            // detached — writeRepo.save() would treat them as transient and attempt an INSERT.
+            Integer deletedCount = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM notification_templates WHERE name = ? AND deleted_at IS NOT NULL",
+                    Integer.class, d.name());
+            if (deletedCount != null && deletedCount > 0) {
+                // MariaDB's JSON type is a LONGTEXT alias (no CAST needed). A plain JSON string binds fine.
+                jdbc.update(
+                        "UPDATE notification_templates SET deleted_at = NULL, enabled = TRUE, " +
+                                "subject = ?, body = ?, kinds = ?, metadata = ?, updated_date = NOW() " +
+                                "WHERE name = ?",
+                        d.subject(), d.body(),
+                        UtilSerializer.toJsonString(d.kinds()),
+                        UtilSerializer.toJsonString(d.metadata()),
+                        d.name());
+                revived++;
+                log.info("revived soft-deleted template {}", d.name());
+                continue;
+            }
+            NotificationTemplate t = new NotificationTemplate();
+            t.setName(d.name());
+            t.setSubject(d.subject());
+            t.setBody(d.body());
+            t.setKinds(UtilSerializer.toJsonNode(d.kinds().toArray(new String[0])));
+            t.setMetadata(UtilSerializer.toJsonNode(d.metadata()));
+            t.setEnabled(true);
+            writeRepo.save(t);
+            created++;
+            log.info("seeded notification template {}", d.name());
         }
-        NotificationTemplate t = new NotificationTemplate();
-        t.setName(INSPECTION_CALL);
-        t.setSubject("Inspection required");
-        t.setBody("Please confirm vehicle ${plate} is still in parking");
-        t.setKinds(UtilSerializer.toJsonNode(new String[]{"FIREBASE", "KAFKA"}));
-        t.setMetadata(UtilSerializer.toJsonNode(new java.util.LinkedHashMap<>() {{
-            put("priority", "HIGH");
-            put("ttl", "86400s");
-            put("data", new java.util.LinkedHashMap<>() {{
-                put("event_id", "${eventId}");
-                put("parking_log_id", "${parkingLogId}");
-                put("vehicle_plate", "${plate}");
-            }});
-        }}));
-        t.setEnabled(true);
-        writeRepo.save(t);
-        log.info("seeded notification template {}", INSPECTION_CALL);
+        log.info("notification template seeder: {} created, {} revived, {} already present (out of {} defaults)",
+                created, revived, skipped, DEFAULTS.size());
+    }
+
+    public record Default(String name, String subject, String body,
+                          List<String> kinds, Map<String, Object> metadata) {
+    }
+
+    @SafeVarargs
+    private static Map<String, Object> linked(Map.Entry<String, Object>... entries) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : entries) out.put(e.getKey(), e.getValue());
+        return out;
     }
 }

@@ -6,4 +6,5 @@ import rw.misic.parkingmanager.notification.models.database.parking_manager.Noti
 
 @Repository
 public interface NotificationTemplateWriteRepository extends JpaRepository<NotificationTemplate, String> {
+
 }
