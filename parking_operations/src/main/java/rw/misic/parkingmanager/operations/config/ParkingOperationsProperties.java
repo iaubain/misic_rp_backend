@@ -46,7 +46,12 @@ public class ParkingOperationsProperties {
     @Getter
     @Setter
     public static class Billing {
-        /** Upstream KVCS parkingId tag used on {@code misic-record-parking-billing} payloads. */
+        /**
+         * Fallback {@code parkingId} tag used on {@code misic-record-parking-billing} payloads
+         * when the park-out session doesn't carry a {@code deployment.zone.id} (i.e. legacy
+         * sessions created before deployment stamping). The normal path reads the agent's
+         * zone id straight off the session.
+         */
         private int parkingId = 128;
         /** Fallback vehicle brand when the parking log doesn't carry one. */
         private String fallbackBrandName = "unknown";

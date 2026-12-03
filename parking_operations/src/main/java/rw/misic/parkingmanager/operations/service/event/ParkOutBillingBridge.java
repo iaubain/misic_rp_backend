@@ -4,11 +4,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.integration_util.IntegrationUtil;
 import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
 import rw.misic.parkingmanager.operations.service.loader.ParkingIntegrationTemplatesSeeder;
+import tools.jackson.databind.JsonNode;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -74,7 +76,7 @@ public class ParkOutBillingBridge {
         ctx.put("plateNumber",     pl.getVehicleNumberPlate());
         ctx.put("brandName",       brandName(pl));
         ctx.put("ticketAmount",    pl.getParkingCharges() == null ? 0 : pl.getParkingCharges().intValue());
-        ctx.put("parkingId",       props.getBilling().getParkingId());
+        ctx.put("parkingId",       resolveParkingId(pl));
         ctx.put("startTime",       fmt(pl.getParkInTime()));
         ctx.put("endTime",         fmt(pl.getParkOutTime()));
         return ctx;
@@ -83,6 +85,28 @@ public class ParkOutBillingBridge {
     private String brandName(ParkingLog pl) {
         if (pl.getVehicleType() != null && !pl.getVehicleType().isBlank()) return pl.getVehicleType();
         return props.getBilling().getFallbackBrandName();
+    }
+
+    /**
+     * Prefer the park-out session's {@code deployment.zone.id} (= agentZoneId stamped at
+     * login). Fall back to the park-in session, then to the configured default when
+     * neither carries one (legacy sessions created before deployment was persisted).
+     */
+    private Integer resolveParkingId(ParkingLog pl) {
+        Integer fromOut = readZoneId(pl.getParkOutSession());
+        if (fromOut != null) return fromOut;
+        Integer fromIn = readZoneId(pl.getParkInSession());
+        if (fromIn != null) return fromIn;
+        return props.getBilling().getParkingId();
+    }
+
+    private static Integer readZoneId(UserSession session) {
+        if (session == null || session.getDeployment() == null) return null;
+        JsonNode zone = session.getDeployment().path("zone");
+        if (zone.isMissingNode() || zone.isNull()) return null;
+        JsonNode id = zone.path("id");
+        if (id.isMissingNode() || id.isNull() || !id.canConvertToInt()) return null;
+        return id.asInt();
     }
 
     private static String fmt(Date d) {
