@@ -9,6 +9,7 @@ import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentTr
 import rw.misic.parkingmanager.utilities.query.FilterableRepository;
 import rw.misic.parkingmanager.utilities.repository.ReadOnlyRepository;
 
+import java.math.BigDecimal;
 import java.util.Date;
 import java.util.List;
 
@@ -28,5 +29,73 @@ public interface PaymentTransactionReadRepository
     List<PaymentTransaction> findDueForStatusCheck(@Param("status") PaymentStatus status,
                                                    @Param("now") Date now,
                                                    Pageable pageable);
+
+    /* ---------- dashboard aggregates ---------- */
+
+    /** Count of non-deleted rows in the window; optionally scoped to a userId (null = system-wide). */
+    @Query("""
+            select count(t) from PaymentTransaction t
+             where t.deletedAt is null
+               and t.requestedAt >= :from
+               and (:userId is null or t.userId = :userId)
+            """)
+    long dashboardCount(@Param("from") Date from, @Param("userId") String userId);
+
+    /** Count filtered by status. */
+    @Query("""
+            select count(t) from PaymentTransaction t
+             where t.deletedAt is null
+               and t.status = :status
+               and t.requestedAt >= :from
+               and (:userId is null or t.userId = :userId)
+            """)
+    long dashboardCountByStatus(@Param("status") PaymentStatus status,
+                                @Param("from") Date from,
+                                @Param("userId") String userId);
+
+    /** Sum of amount in the window (null-safe). */
+    @Query("""
+            select coalesce(sum(t.amount), 0) from PaymentTransaction t
+             where t.deletedAt is null
+               and t.requestedAt >= :from
+               and (:userId is null or t.userId = :userId)
+            """)
+    BigDecimal dashboardSum(@Param("from") Date from, @Param("userId") String userId);
+
+    /** Sum of amount filtered by status (null-safe). */
+    @Query("""
+            select coalesce(sum(t.amount), 0) from PaymentTransaction t
+             where t.deletedAt is null
+               and t.status = :status
+               and t.requestedAt >= :from
+               and (:userId is null or t.userId = :userId)
+            """)
+    BigDecimal dashboardSumByStatus(@Param("status") PaymentStatus status,
+                                    @Param("from") Date from,
+                                    @Param("userId") String userId);
+
+    /**
+     * Per-method breakdown. Each row is {@code [methodName (String), count (Long), sumAmount (BigDecimal)]}.
+     */
+    @Query("""
+            select t.methodName, count(t), coalesce(sum(t.amount), 0) from PaymentTransaction t
+             where t.deletedAt is null
+               and t.requestedAt >= :from
+               and (:userId is null or t.userId = :userId)
+             group by t.methodName
+             order by count(t) desc
+            """)
+    List<Object[]> dashboardByMethod(@Param("from") Date from, @Param("userId") String userId);
+
+    /** Per-status breakdown. Rows: {@code [status (PaymentStatus), count (Long), sumAmount (BigDecimal)]}. */
+    @Query("""
+            select t.status, count(t), coalesce(sum(t.amount), 0) from PaymentTransaction t
+             where t.deletedAt is null
+               and t.requestedAt >= :from
+               and (:userId is null or t.userId = :userId)
+             group by t.status
+             order by count(t) desc
+            """)
+    List<Object[]> dashboardByStatus(@Param("from") Date from, @Param("userId") String userId);
 }
 
