@@ -9,5 +9,7 @@ package rw.misic.parkingmanager.notification_util;
 public enum NotificationKind {
     EMAIL,
     FIREBASE,
-    KAFKA
+    KAFKA,
+    /** SMS delivered through the integrations module via the {@code misic-send-sms} template. */
+    SMS
 }

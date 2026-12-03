@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import rw.misic.parkingmanager.integration_util.IntegrationUtil;
 import rw.misic.parkingmanager.notification.models.database.parking_manager.NotificationProvider;
 import rw.misic.parkingmanager.notification.repository.read.parking_manager.NotificationProviderReadRepository;
 import rw.misic.parkingmanager.notification.service.common.NotificationRegistry;
@@ -12,6 +13,7 @@ import rw.misic.parkingmanager.notification.service.sender.EmailNotificationSend
 import rw.misic.parkingmanager.notification.service.sender.FirebaseNotificationSender;
 import rw.misic.parkingmanager.notification.service.sender.KafkaNotificationSender;
 import rw.misic.parkingmanager.notification.service.sender.NotificationSender;
+import rw.misic.parkingmanager.notification.service.sender.SmsNotificationSender;
 import rw.misic.parkingmanager.notification_util.NotificationKind;
 
 import java.util.ArrayList;
@@ -30,10 +32,14 @@ public class NotificationProviderLoader {
 
     private final NotificationProviderReadRepository repo;
     private final NotificationRegistry registry;
+    private final IntegrationUtil integration;
 
-    public NotificationProviderLoader(NotificationProviderReadRepository repo, NotificationRegistry registry) {
+    public NotificationProviderLoader(NotificationProviderReadRepository repo,
+                                      NotificationRegistry registry,
+                                      IntegrationUtil integration) {
         this.repo = repo;
         this.registry = registry;
+        this.integration = integration;
     }
 
     @PostConstruct
@@ -63,6 +69,7 @@ public class NotificationProviderLoader {
             case EMAIL    -> new EmailNotificationSender(row.getName(), row.getConfiguration());
             case FIREBASE -> new FirebaseNotificationSender(row.getName(), row.getConfiguration());
             case KAFKA    -> new KafkaNotificationSender(row.getName(), row.getConfiguration());
+            case SMS      -> new SmsNotificationSender(row.getName(), row.getConfiguration(), integration);
         };
     }
 }
