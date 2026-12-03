@@ -58,8 +58,10 @@ public class NotificationDispatcherImpl implements NotificationDispatcher {
         // once (so one attempt_count increment can cover the whole kind pool).
         List<NotificationSender> pool = registry.snapshot(row.getKind());
         if (pool.isEmpty()) {
-            // Treat "no provider" as transient — operators may enable one and the retry sweep picks it up.
-            stampFailure(row, "no " + row.getKind() + " provider available", false);
+            // Template asked for a kind with no functional provider configured — call it a day.
+            // No amount of retrying produces a provider; operators must add one, and when they
+            // do, future messages succeed. This one is terminal.
+            stampFailure(row, "no " + row.getKind() + " provider available", true);
             return;
         }
         NotificationSender first = registry.next(row.getKind());
