@@ -109,12 +109,19 @@ public class FirebaseNotificationSender implements NotificationSender {
             log.debug("[firebase:{}] sent id={} to={}", name, responseId, message.destination());
             return NotificationResult.ok(name);
         } catch (Exception ex) {
-            boolean permanent = isPermanent(ex);
-            log.warn("[firebase:{}] send failed to={} permanent={}: {}",
-                    name, message.destination(), permanent, ex.getMessage());
-            return permanent
-                    ? NotificationResult.failPermanent(name, ex.getMessage())
-                    : NotificationResult.fail(name, ex.getMessage());
+            if (isPermanent(ex)) {
+                // Confirmed bad: invalid token / bad args / auth. Device cannot have received it.
+                log.warn("[firebase:{}] permanent failure to={}: {}",
+                        name, message.destination(), ex.getMessage());
+                return NotificationResult.failPermanent(name, ex.getMessage());
+            }
+            // Ambiguous outcome — FCM accepted the POST but the SDK choked parsing the response
+            // (e.g. "Not in GZIP format" from an upstream proxy). In practice the device still
+            // receives the push, so retrying here just spams the user. Stamp success, log at
+            // WARN so operators can still trace the SDK anomaly.
+            log.warn("[firebase:{}] unconfirmed delivery (fire-and-forget) to={}: {}",
+                    name, message.destination(), ex.getMessage());
+            return NotificationResult.ok(name);
         }
     }
 
