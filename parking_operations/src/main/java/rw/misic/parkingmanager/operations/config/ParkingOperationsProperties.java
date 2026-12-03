@@ -16,6 +16,7 @@ public class ParkingOperationsProperties {
     private Archive archive = new Archive();
     private Billing billing = new Billing();
     private Contact contact = new Contact();
+    private Defaults defaults = new Defaults();
 
     @Getter
     @Setter
@@ -62,6 +63,16 @@ public class ParkingOperationsProperties {
         private String defaultLang = "rw";
         /** Only addressType matching this (case-insensitive) is treated as SMS-eligible. */
         private String msisdnAddressType = "msisdn";
+    }
+
+    /**
+     * Re-seed cron for VehicleType / Tariff / parking_defaults. Keeps the canonical set
+     * alive even if someone deletes a row through the CRUD API.
+     */
+    @Getter
+    @Setter
+    public static class Defaults {
+        private String schedulerCron = "0 15 2 * * *";
     }
 
     @Getter

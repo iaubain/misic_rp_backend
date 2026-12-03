@@ -14,8 +14,10 @@ import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
 import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
 import rw.misic.parkingmanager.operations.models.common.ParkOutRequest;
 import rw.misic.parkingmanager.operations.models.common.ParkingStatus;
+import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingDefaults;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.PlatePattern;
+import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingDefaultsReadRepository;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.PlatePatternReadRepository;
 import rw.misic.parkingmanager.operations.repository.write.parking_manager.ParkingLogWriteRepository;
@@ -49,6 +51,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
     private final UserSessionReadRepository sessionReadRepo;
     private final UserSessionLookupService sessionLookup;
     private final PlatePatternReadRepository patternRepo;
+    private final ParkingDefaultsReadRepository defaultsRepo;
     private final ApplicationEventPublisher events;
     private final ParkingOperationsProperties props;
 
@@ -58,6 +61,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
             UserSessionReadRepository sessionReadRepo,
             UserSessionLookupService sessionLookup,
             PlatePatternReadRepository patternRepo,
+            ParkingDefaultsReadRepository defaultsRepo,
             ApplicationEventPublisher events,
             ParkingOperationsProperties props
     ) {
@@ -66,6 +70,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         this.sessionReadRepo = sessionReadRepo;
         this.sessionLookup = sessionLookup;
         this.patternRepo = patternRepo;
+        this.defaultsRepo = defaultsRepo;
         this.events = events;
         this.props = props;
     }
@@ -85,10 +90,12 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         Optional<ParkingLog> existing = readRepo
                 .findFirstByVehicleNumberPlateAndStatusOrderByParkInTimeDesc(plate, ParkingStatus.ONGOING);
 
+        String vehicleType = resolveVehicleType(request.vehicleType());
+
         Date now = new Date();
         ParkingLog entity = new ParkingLog();
         entity.setVehicleNumberPlate(plate);
-        entity.setVehicleType(request.vehicleType());
+        entity.setVehicleType(vehicleType);
         entity.setParkInSession(session);
         entity.setParkInTime(now);
         // stamp the ACTUAL userId so park-out authz (role 4 → own vehicles only) works
@@ -107,7 +114,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         entity.setStatus(ParkingStatus.ONGOING);
         entity.setNextInspectionDue(plus(now, Duration.ofMinutes(props.getInspection().getIntervalMinutes())));
         ParkingLog saved = writeRepo.save(entity);
-        events.publishEvent(new ParkInInitiatedEvent(saved.getId(), request.vehicleType()));
+        events.publishEvent(new ParkInInitiatedEvent(saved.getId(), vehicleType));
         log.info("park-in[{}]: plate {} ongoing, next inspection at {}",
                 saved.getId(), plate, saved.getNextInspectionDue());
         return saved;
@@ -157,6 +164,20 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         PageResponse<ParkingLog> page = readRepo.filter(filter);
         page.getContent().forEach(this::touchLazy);
         return page;
+    }
+
+    /**
+     * Fill in the vehicle type when the request omits it, using the configured fallback
+     * on the {@code parking_defaults} singleton row (default: {@code class_1}). The
+     * provenance field is read for future BACKEND_PROVIDED wiring — today both branches
+     * resolve the same way.
+     */
+    private String resolveVehicleType(String fromRequest) {
+        if (fromRequest != null && !fromRequest.isBlank()) return fromRequest;
+        ParkingDefaults defaults = defaultsRepo.findByName(ParkingDefaults.SINGLETON_NAME).orElse(null);
+        if (defaults == null) return "class_1";
+        String fallback = defaults.getDefaultVehicleTypeName();
+        return (fallback == null || fallback.isBlank()) ? "class_1" : fallback;
     }
 
     /**
