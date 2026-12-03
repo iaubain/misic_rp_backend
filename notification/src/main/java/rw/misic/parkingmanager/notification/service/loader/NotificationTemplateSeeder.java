@@ -79,6 +79,38 @@ public class NotificationTemplateSeeder {
                            Map.entry("data", linked(
                                    Map.entry("event_id", "${eventId}"),
                                    Map.entry("session_id", "${sessionId}"))))
+            ),
+            /* ---- Owner-notify SMS: CAR_IN_ACTION  (lang-prefixed names resolved by VehicleOwnerNotifyBridge) ---- */
+            new Default(
+                    "FR_CAR_IN_ACTION", null,
+                    "${contactName} l'auto avec:${numberPlate} est garé ${session.deployment.zone.name}/${parkInTime} by: ${session.profile.msisdn}",
+                    List.of("SMS"), linked()
+            ),
+            new Default(
+                    "EN_CAR_IN_ACTION", null,
+                    "${contactName} a car with:${numberPlate} gets in the parking ${session.deployment.zone.name}/${parkInTime} by: ${session.profile.msisdn}",
+                    List.of("SMS"), linked()
+            ),
+            new Default(
+                    "RW_CAR_IN_ACTION", null,
+                    "${contactName} imodoka ifite:${numberPlate} ishyizwe muri parkingi ${session.deployment.zone.name}/${parkInTime} by: ${session.profile.msisdn}",
+                    List.of("SMS"), linked()
+            ),
+            /* ---- Owner-notify SMS: CAR_OUT_ACTION ---- */
+            new Default(
+                    "FR_CAR_OUT_ACTION", null,
+                    "${contactName} l'auto avec:${numberPlate} est sorti du parking ${session.deployment.zone.name}/${parkInTime} by: ${session.profile.msisdn}",
+                    List.of("SMS"), linked()
+            ),
+            new Default(
+                    "EN_CAR_OUT_ACTION", null,
+                    "${contactName} a car with:${numberPlate} gets out of the parking ${session.deployment.zone.name}/${parkInTime} by: ${session.profile.msisdn}",
+                    List.of("SMS"), linked()
+            ),
+            new Default(
+                    "RW_CAR_OUT_ACTION", null,
+                    "${contactName} imodoka ifite:${numberPlate} ivanywe muri parkingi ${session.deployment.zone.name}/${parkInTime} by: ${session.profile.msisdn}",
+                    List.of("SMS"), linked()
             )
     );
 

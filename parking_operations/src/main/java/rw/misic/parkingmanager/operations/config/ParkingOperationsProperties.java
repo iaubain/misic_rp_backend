@@ -54,10 +54,10 @@ public class ParkingOperationsProperties {
     public static class Contact {
         private boolean notifyOnParkIn = true;
         private boolean notifyOnParkOut = true;
-        /** Base template name; final lookup appends {@code "_" + LANG} (e.g. {@code PARK_IN_SMS_RW}). */
-        private String parkInTemplate = "PARK_IN_SMS";
-        /** Base template name; final lookup appends {@code "_" + LANG} (e.g. {@code PARK_OUT_SMS_RW}). */
-        private String parkOutTemplate = "PARK_OUT_SMS";
+        /** Base template name; final lookup prepends {@code LANG + "_"} (e.g. {@code RW_CAR_IN_ACTION}). */
+        private String parkInTemplate = "CAR_IN_ACTION";
+        /** Base template name; final lookup prepends {@code LANG + "_"} (e.g. {@code RW_CAR_OUT_ACTION}). */
+        private String parkOutTemplate = "CAR_OUT_ACTION";
         /** Used when the contact row carries a null/blank {@code lang}. */
         private String defaultLang = "rw";
         /** Only addressType matching this (case-insensitive) is treated as SMS-eligible. */

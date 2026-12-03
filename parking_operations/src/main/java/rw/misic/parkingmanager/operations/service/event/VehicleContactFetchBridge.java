@@ -47,16 +47,21 @@ public class VehicleContactFetchBridge {
     }
 
     private void fetchFor(String parkingLogId, String trigger) {
-        ParkingLog pl = readRepo.findById(parkingLogId).orElse(null);
-        if (pl == null || pl.getVehicleNumberPlate() == null) {
-            log.debug("{}[{}]: log/plate missing — skipping contact fetch", trigger, parkingLogId);
-            return;
+        try {
+            ParkingLog pl = readRepo.findById(parkingLogId).orElse(null);
+            if (pl == null || pl.getVehicleNumberPlate() == null) {
+                log.debug("{}[{}]: log/plate missing — skipping contact fetch", trigger, parkingLogId);
+                return;
+            }
+            Map<String, Object> ctx = new LinkedHashMap<>();
+            ctx.put("plateNumber", pl.getVehicleNumberPlate());
+            integration.invokeAsync(
+                    ParkingIntegrationTemplatesSeeder.TPL_GET_CONTACT, ctx,
+                    CORR_PREFIX + pl.getVehicleNumberPlate());
+            log.info("{}[{}]: requested contact fetch for plate {}", trigger, pl.getId(), pl.getVehicleNumberPlate());
+        } catch (Exception ex) {
+            // Contact cache refresh is a best-effort side-effect — never block park-in/out on it.
+            log.warn("{}[{}]: contact fetch failed softly: {}", trigger, parkingLogId, ex.getMessage());
         }
-        Map<String, Object> ctx = new LinkedHashMap<>();
-        ctx.put("plateNumber", pl.getVehicleNumberPlate());
-        integration.invokeAsync(
-                ParkingIntegrationTemplatesSeeder.TPL_GET_CONTACT, ctx,
-                CORR_PREFIX + pl.getVehicleNumberPlate());
-        log.info("{}[{}]: requested contact fetch for plate {}", trigger, pl.getId(), pl.getVehicleNumberPlate());
     }
 }

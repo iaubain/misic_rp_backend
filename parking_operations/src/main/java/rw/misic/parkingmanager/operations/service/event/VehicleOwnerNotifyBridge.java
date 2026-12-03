@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.notification_util.NotificationUtil;
 import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
@@ -20,20 +21,18 @@ import java.util.Map;
 import java.util.TimeZone;
 
 /**
- * On park-in and park-out (via {@link ParkInInitiatedEvent} / {@link ChargeCalculatedEvent}),
- * sends an SMS to the vehicle's owner using the volatile {@code vehicle_owner_contacts} cache.
+ * Best-effort SMS to the vehicle owner on park-in and park-out. The entire path is
+ * wrapped in a swallowing try/catch — notifications are a soft side-effect and must
+ * never break the park-in/out flow.
  *
- * <p>Rules:
- * <ul>
- *   <li>If the cache has no row for this plate, we simply stop — the separate contact-fetch
- *       bridge is already firing to populate it for the next activity.</li>
- *   <li>First address wins. Only addresses whose {@code addressType} matches
- *       {@code parking-operations.contact.msisdn-address-type} are treated as SMS-eligible.</li>
- *   <li>The template name is composed as {@code <base>_<LANG>} — base from config, LANG uppercased
- *       from the address record (falling back to the configured {@code default-lang}).</li>
- *   <li>Each flow can be switched off independently via the feature flags on
- *       {@code parking-operations.contact.notify-on-park-in} / {@code -park-out}.</li>
- * </ul>
+ * <p>Template resolution: {@code <LANG>_<BASE>}. Base comes from
+ * {@code parking-operations.contact.park-in-template} /{@code park-out-template};
+ * LANG is uppercased from the contact row's {@code lang} field, defaulting to
+ * {@code parking-operations.contact.default-lang}. Example: {@code RW_CAR_IN_ACTION}.
+ *
+ * <p>The templateValues map supplies the dotted-path placeholders directly
+ * (e.g. {@code session.deployment.zone.name}) — the notification renderer just does
+ * string-replace, so the dots are part of the key, not a lookup path.
  */
 @Component
 public class VehicleOwnerNotifyBridge {
@@ -57,21 +56,29 @@ public class VehicleOwnerNotifyBridge {
 
     @EventListener
     public void onParkIn(ParkInInitiatedEvent event) {
-        if (!props.getContact().isNotifyOnParkIn()) {
-            log.debug("ParkIn[{}]: owner notify disabled by config", event.parkingLogId());
-            return;
-        }
-        notifyFor(event.parkingLogId(), props.getContact().getParkInTemplate(), "PARK_IN", null);
+        safelyNotify(event.parkingLogId(), props.getContact().getParkInTemplate(), "PARK_IN",
+                props.getContact().isNotifyOnParkIn(), null);
     }
 
     @EventListener
     public void onParkOut(ChargeCalculatedEvent event) {
-        if (!props.getContact().isNotifyOnParkOut()) {
-            log.debug("ParkOut[{}]: owner notify disabled by config", event.parkingLogId());
-            return;
-        }
-        notifyFor(event.parkingLogId(), props.getContact().getParkOutTemplate(), "PARK_OUT",
+        safelyNotify(event.parkingLogId(), props.getContact().getParkOutTemplate(), "PARK_OUT",
+                props.getContact().isNotifyOnParkOut(),
                 event.charges() == null ? null : event.charges().toPlainString());
+    }
+
+    /** Swallow everything — notifications are not a business-flow deal breaker. */
+    private void safelyNotify(String parkingLogId, String templateBase, String trigger,
+                              boolean enabled, String amount) {
+        try {
+            if (!enabled) {
+                log.debug("{}[{}]: owner notify disabled by config", trigger, parkingLogId);
+                return;
+            }
+            notifyFor(parkingLogId, templateBase, trigger, amount);
+        } catch (Exception ex) {
+            log.warn("{}[{}]: owner notify failed softly: {}", trigger, parkingLogId, ex.getMessage());
+        }
     }
 
     private void notifyFor(String parkingLogId, String templateBase, String trigger, String amount) {
@@ -107,19 +114,49 @@ public class VehicleOwnerNotifyBridge {
 
         String lang = text(first, "lang");
         if (lang == null || lang.isBlank()) lang = props.getContact().getDefaultLang();
-        String templateName = templateBase + "_" + lang.toUpperCase(Locale.ROOT);
+        String templateName = lang.toUpperCase(Locale.ROOT) + "_" + templateBase;
 
         Map<String, String> values = new LinkedHashMap<>();
-        values.put("parkingLogId", pl.getId());
-        values.put("plate",        pl.getVehicleNumberPlate());
         values.put("contactName",  nullSafe(text(first, "contactName")));
-        values.put("time",         fmt(trigger.equals("PARK_IN") ? pl.getParkInTime() : pl.getParkOutTime()));
+        values.put("numberPlate",  pl.getVehicleNumberPlate());
+        values.put("parkInTime",   fmt(pl.getParkInTime()));
+        values.put("parkOutTime",  fmt(pl.getParkOutTime()));
         if (amount != null) values.put("amount", amount);
+        putSessionValues(values, pl.getParkInSession());
 
-        notifications.sendTemplated(templateName, destination,
-                pl.getParkInSession() == null ? null : pl.getParkInSession().getUserId(), values);
+        String userId = pl.getParkInSession() == null ? null : pl.getParkInSession().getUserId();
+        notifications.sendTemplated(templateName, destination, userId, values);
         log.info("{}[{}]: dispatched SMS via template {} to {} (plate={}, lang={})",
                 trigger, pl.getId(), templateName, mask(destination), pl.getVehicleNumberPlate(), lang);
+    }
+
+    /**
+     * Flatten the relevant session JSON fields into dotted-path keys that the SMS templates
+     * reference as-is ({@code session.deployment.zone.name}, {@code session.profile.msisdn}).
+     * Backend-side {@code profile.phoneNumber} is exposed as {@code session.profile.msisdn}
+     * because that's the name the business templates use.
+     */
+    private static void putSessionValues(Map<String, String> values, UserSession session) {
+        values.put("session.deployment.zone.name", "");
+        values.put("session.profile.msisdn", "");
+        if (session == null) return;
+        JsonNode deployment = session.getDeployment();
+        if (deployment != null) {
+            JsonNode name = deployment.path("zone").path("name");
+            if (name != null && name.isValueNode() && !name.isNull()) {
+                values.put("session.deployment.zone.name", name.asString());
+            }
+        }
+        JsonNode profile = session.getProfile();
+        if (profile != null) {
+            JsonNode msisdn = profile.path("msisdn");
+            if (msisdn.isMissingNode() || msisdn.isNull() || !msisdn.isValueNode()) {
+                msisdn = profile.path("phoneNumber"); // backend naming
+            }
+            if (msisdn != null && msisdn.isValueNode() && !msisdn.isNull()) {
+                values.put("session.profile.msisdn", msisdn.asString());
+            }
+        }
     }
 
     private static String text(JsonNode node, String field) {
