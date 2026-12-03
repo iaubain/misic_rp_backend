@@ -55,6 +55,31 @@ public class NotificationIntegrationTemplatesSeeder {
     @PostConstruct
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public void seed() {
+        widenKindEnumForSms();
+        seedTemplate();
+    }
+
+    /**
+     * {@code notification_messages.kind} and {@code notification_providers.kind} were DDL'd as
+     * MySQL {@code ENUM('EMAIL','FIREBASE','KAFKA')} before SMS joined the pipeline, and
+     * Hibernate's {@code ddl-auto=update} won't widen an existing ENUM. Add SMS idempotently
+     * on each boot so older schemas pick it up without manual DBA work.
+     */
+    private void widenKindEnumForSms() {
+        for (String table : new String[]{"notification_messages", "notification_messages_arch", "notification_providers"}) {
+            String colType = jdbc.queryForObject(
+                    "SELECT COLUMN_TYPE FROM information_schema.COLUMNS " +
+                            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'kind'",
+                    String.class, table);
+            if (colType == null) continue;
+            if (!colType.startsWith("enum(") || colType.contains("'SMS'")) continue;
+            jdbc.update("ALTER TABLE " + table +
+                    " MODIFY COLUMN kind enum('EMAIL','FIREBASE','KAFKA','SMS') NOT NULL");
+            log.info("widened {}.kind enum to include SMS", table);
+        }
+    }
+
+    private void seedTemplate() {
         if (templateReadRepo.findByName(TPL_SEND_SMS).isPresent()) return;
         if (reviveIfSoftDeleted()) return;
 

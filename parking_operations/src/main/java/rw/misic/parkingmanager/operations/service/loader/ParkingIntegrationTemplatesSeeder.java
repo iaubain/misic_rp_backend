@@ -61,9 +61,24 @@ public class ParkingIntegrationTemplatesSeeder {
     @PostConstruct
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public void seed() {
+        migrateWildcardContentType();
         seedGetDebt();
         seedRecordBilling();
         seedGetContact();
+    }
+
+    // Earlier boot-ups seeded debt + contact with bodyContentType="*/*" because that's what
+    // curl allows. Spring's RestClient rejects wildcard outgoing content types, so those calls
+    // were failing with UPSTREAM_IO_ERROR. Backfill the rows to text/plain on every boot so
+    // older DBs heal themselves (one-shot; no-op once the migration has already run).
+    private void migrateWildcardContentType() {
+        int updated = jdbc.update(
+                "UPDATE integration_templates SET body_content_type = 'text/plain', updated_date = NOW() " +
+                        "WHERE name IN (?, ?) AND body_content_type = '*/*'",
+                TPL_GET_DEBT, TPL_GET_CONTACT);
+        if (updated > 0) {
+            log.info("migrated {} integration template row(s) from body_content_type '*/*' → 'text/plain'", updated);
+        }
     }
 
     /* -------------------- get vehicle debt -------------------- */
@@ -72,14 +87,14 @@ public class ParkingIntegrationTemplatesSeeder {
         if (templateReadRepo.findByName(TPL_GET_DEBT).isPresent()) return;
         if (reviveIfSoftDeleted(TPL_GET_DEBT, URL_GET_DEBT, debtHeaders(),
                 "${plateNumber}", debtSuccess(), parkingRetry(), debtResponseMapping(),
-                null, 30_000L, "*/*")) return;
+                null, 30_000L, "text/plain")) return;
 
         IntegrationTemplate t = new IntegrationTemplate();
         t.setName(TPL_GET_DEBT);
         t.setMethod("POST");
         t.setUrlTemplate(URL_GET_DEBT);
         t.setHeaders(UtilSerializer.toJsonNode(debtHeaders()));
-        t.setBodyContentType("*/*");
+        t.setBodyContentType("text/plain");
         // Raw plate string — body is the placeholder "${plateNumber}", executor renders+sends it
         // unquoted because bodyContentType is "*/*".
         t.setBodyTemplate(UtilSerializer.toJsonNode("${plateNumber}"));
@@ -116,14 +131,14 @@ public class ParkingIntegrationTemplatesSeeder {
         if (templateReadRepo.findByName(TPL_GET_CONTACT).isPresent()) return;
         if (reviveIfSoftDeleted(TPL_GET_CONTACT, URL_GET_CONTACT, contactHeaders(),
                 "${plateNumber}", contactSuccess(), parkingRetry(), null,
-                null, 30_000L, "*/*")) return;
+                null, 30_000L, "text/plain")) return;
 
         IntegrationTemplate t = new IntegrationTemplate();
         t.setName(TPL_GET_CONTACT);
         t.setMethod("POST");
         t.setUrlTemplate(URL_GET_CONTACT);
         t.setHeaders(UtilSerializer.toJsonNode(contactHeaders()));
-        t.setBodyContentType("*/*");
+        t.setBodyContentType("text/plain");
         t.setBodyTemplate(UtilSerializer.toJsonNode("${plateNumber}"));
         t.setTimeoutMs(30_000L);
         t.setRetry(UtilSerializer.toJsonNode(parkingRetry()));

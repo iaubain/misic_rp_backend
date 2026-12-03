@@ -1,9 +1,13 @@
 package rw.misic.parkingmanager.operations.service.event;
 
+import org.hibernate.Hibernate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.notification_util.NotificationUtil;
 import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
@@ -54,13 +58,17 @@ public class VehicleOwnerNotifyBridge {
         this.props = props;
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW,
+            transactionManager = "parkingManagerReadTransactionManager")
     public void onParkIn(ParkInInitiatedEvent event) {
         safelyNotify(event.parkingLogId(), props.getContact().getParkInTemplate(), "PARK_IN",
                 props.getContact().isNotifyOnParkIn(), null);
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW,
+            transactionManager = "parkingManagerReadTransactionManager")
     public void onParkOut(ChargeCalculatedEvent event) {
         safelyNotify(event.parkingLogId(), props.getContact().getParkOutTemplate(), "PARK_OUT",
                 props.getContact().isNotifyOnParkOut(),
@@ -140,6 +148,7 @@ public class VehicleOwnerNotifyBridge {
         values.put("session.deployment.zone.name", "");
         values.put("session.profile.msisdn", "");
         if (session == null) return;
+        Hibernate.initialize(session); // we may be reading a lazy proxy — materialise it first
         JsonNode deployment = session.getDeployment();
         if (deployment != null) {
             JsonNode name = deployment.path("zone").path("name");

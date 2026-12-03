@@ -9,6 +9,9 @@ import rw.misic.parkingmanager.utilities.UtilSerializer;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,12 +71,16 @@ public class ContextResolver {
         };
     }
 
+    private static final DateTimeFormatter UPSTREAM_DATETIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
     private static Object generate(AutoGenerator g) {
         if (g == null) return UUID.randomUUID().toString();
         return switch (g) {
-            case UUID              -> UUID.randomUUID().toString();
-            case NOW_ISO           -> Instant.now().toString();
-            case NOW_EPOCH_SECONDS -> Instant.now().getEpochSecond();
+            case UUID                  -> UUID.randomUUID().toString();
+            case NOW_ISO               -> Instant.now().toString();
+            case NOW_EPOCH_SECONDS     -> Instant.now().getEpochSecond();
+            case NOW_UPSTREAM_DATETIME -> LocalDateTime.now(ZoneId.systemDefault()).format(UPSTREAM_DATETIME);
         };
     }
 }

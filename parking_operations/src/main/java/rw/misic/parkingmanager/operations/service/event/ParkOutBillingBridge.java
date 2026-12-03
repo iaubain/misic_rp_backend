@@ -1,9 +1,13 @@
 package rw.misic.parkingmanager.operations.service.event;
 
+import org.hibernate.Hibernate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.integration_util.IntegrationUtil;
 import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
@@ -42,7 +46,9 @@ public class ParkOutBillingBridge {
         this.props = props;
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW,
+            transactionManager = "parkingManagerReadTransactionManager")
     public void on(ChargeCalculatedEvent event) {
         ParkingLog pl = readRepo.findById(event.parkingLogId()).orElse(null);
         if (pl == null || pl.getParkingChargeId() == null) {
@@ -64,7 +70,9 @@ public class ParkOutBillingBridge {
      * share the same shape.
      */
     public Map<String, Object> buildContext(ParkingLog pl) {
-        String userId = pl.getParkOutSession() == null ? null : pl.getParkOutSession().getUserId();
+        UserSession poutSession = pl.getParkOutSession();
+        if (poutSession != null) Hibernate.initialize(poutSession); // materialise lazy proxy
+        String userId = poutSession == null ? null : poutSession.getUserId();
         if (userId == null || userId.isBlank()) userId = pl.getUpdatedBy();
         if (userId == null || userId.isBlank()) userId = pl.getCreatedBy();
 

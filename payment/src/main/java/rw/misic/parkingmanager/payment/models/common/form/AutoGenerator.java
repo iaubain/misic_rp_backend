@@ -4,5 +4,7 @@ package rw.misic.parkingmanager.payment.models.common.form;
 public enum AutoGenerator {
     UUID,
     NOW_ISO,
-    NOW_EPOCH_SECONDS
+    NOW_EPOCH_SECONDS,
+    /** {@code yyyy-MM-dd HH:mm:ss} in JVM local TZ — shape the KVCS legacy manual-payment API expects. */
+    NOW_UPSTREAM_DATETIME
 }

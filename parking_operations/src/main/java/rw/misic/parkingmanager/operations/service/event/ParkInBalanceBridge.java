@@ -2,8 +2,9 @@ package rw.misic.parkingmanager.operations.service.event;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import rw.misic.parkingmanager.integration_util.IntegrationUtil;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
@@ -30,7 +31,7 @@ public class ParkInBalanceBridge {
         this.integration = integration;
     }
 
-    @EventListener
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void on(ParkInInitiatedEvent event) {
         ParkingLog pl = readRepo.findById(event.parkingLogId()).orElse(null);
         if (pl == null || pl.getVehicleNumberPlate() == null) {

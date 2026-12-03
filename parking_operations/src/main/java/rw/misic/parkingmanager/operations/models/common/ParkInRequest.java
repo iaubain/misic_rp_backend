@@ -8,8 +8,8 @@ public record ParkInRequest(
         @Schema(example = "RAD 123 A")
         String vehicleNumberPlate,
 
-        @NotBlank(message = "vehicleType is required")
-        @Schema(example = "class_1", description = "Must match a VehicleType.name from the tariff module")
+        @Schema(example = "class_1", description = "Must match a VehicleType.name from the tariff module. " +
+                "When omitted/blank, the server substitutes the configured default (parking_defaults singleton).")
         String vehicleType,
 
         @NotBlank(message = "parkInSessionId is required")

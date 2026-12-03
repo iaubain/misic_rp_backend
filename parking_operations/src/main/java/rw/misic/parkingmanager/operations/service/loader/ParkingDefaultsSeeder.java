@@ -20,6 +20,8 @@ import rw.misic.parkingmanager.tariff.repository.write.parking_manager.VehicleTy
 import rw.misic.parkingmanager.utilities.UtilSerializer;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,15 +43,24 @@ public class ParkingDefaultsSeeder {
 
     /** One entry per canonical vehicle type. The list drives seeding + the periodic health check. */
     public static final List<VehicleTypeDefault> VEHICLE_TYPES = List.of(
-            vt("moto_bicycle", "Moto",                    "amapikipiki asanzwe y'imitende 2"),
-            vt("moto_tricle",  "Moto",                    "amapikipiki y'amapine 3"),
-            vt("class_1",      "Imodoka nto",             "compact SUV, mini van, small pickup track"),
-            vt("class_2",      "Imodoka sisanzwe",        "full size SUV, mini bus, small utility van, full size pickup"),
-            vt("class_3",      "Imodoka zikora akazi",    "bus, delivery track, walk-in track"),
-            vt("class_4",      "Imodoka zikora akazi nini","large track, large van, single axle van, single axle track"),
-            vt("class_5",      "Imodoka nini cyane",      "transit city bus, double/multi axle van and track, small tractor"),
-            vt("class_6",      "Imodoka zidasanzwe",      "fire track, big tractor, tour bus, big utility track and vans"),
-            vt("class_7",      "Extra",                   "custom type")
+            vt("moto_bicycle", "Moto",                    "amapikipiki asanzwe y'imitende 2",
+                    svgMotorcycle("#1976d2", "M2")),
+            vt("moto_tricle",  "Moto",                    "amapikipiki y'amapine 3",
+                    svgMotorcycle("#0288d1", "M3")),
+            vt("class_1",      "Imodoka nto",             "compact SUV, mini van, small pickup track",
+                    svgCar("#2e7d32", "C1")),
+            vt("class_2",      "Imodoka sisanzwe",        "full size SUV, mini bus, small utility van, full size pickup",
+                    svgCar("#388e3c", "C2")),
+            vt("class_3",      "Imodoka zikora akazi",    "bus, delivery track, walk-in track",
+                    svgTruck("#f57c00", "C3")),
+            vt("class_4",      "Imodoka zikora akazi nini","large track, large van, single axle van, single axle track",
+                    svgTruck("#ef6c00", "C4")),
+            vt("class_5",      "Imodoka nini cyane",      "transit city bus, double/multi axle van and track, small tractor",
+                    svgBus("#5e35b1", "C5")),
+            vt("class_6",      "Imodoka zidasanzwe",      "fire track, big tractor, tour bus, big utility track and vans",
+                    svgSpecial("#c62828", "C6")),
+            vt("class_7",      "Extra",                   "custom type",
+                    svgExtra("#455a64", "C7"))
     );
 
     /** Tariff config per vehicle type. Keyed by VehicleType.name so lookups are stable. */
@@ -120,12 +131,14 @@ public class ParkingDefaultsSeeder {
                     vt.setName(def.name());
                     vt.setAlias(def.alias());
                     vt.setDescription(def.description());
+                    vt.setConfig(UtilSerializer.toJsonNode(iconConfig(def.iconDataUri())));
                     vt = vehicleTypeWriteRepo.save(vt);
                     createdVt++;
                     log.info("seeded vehicle type {}", def.name());
                 }
             } else {
                 skippedVt++;
+                backfillIconIfMissing(def);
             }
             if (vt == null) continue;
             if (tariffReadRepo.findAllByVehicleType_Id(vt.getId()).isEmpty()) {
@@ -165,10 +178,28 @@ public class ParkingDefaultsSeeder {
                 Integer.class, def.name());
         if (count == null || count == 0) return false;
         jdbc.update("UPDATE vehicle_types SET deleted_at = NULL, alias = ?, description = ?, " +
-                        "updated_date = NOW() WHERE name = ?",
-                def.alias(), def.description(), def.name());
+                        "config = ?, updated_date = NOW() WHERE name = ?",
+                def.alias(), def.description(),
+                UtilSerializer.toJsonString(iconConfig(def.iconDataUri())),
+                def.name());
         log.info("revived soft-deleted vehicle type {}", def.name());
         return true;
+    }
+
+    /** Backfill icon on a live row when its config is null (older boot-ups before icons existed). */
+    private void backfillIconIfMissing(VehicleTypeDefault def) {
+        Integer updated = jdbc.update(
+                "UPDATE vehicle_types SET config = ?, updated_date = NOW() " +
+                        "WHERE name = ? AND deleted_at IS NULL " +
+                        "AND (config IS NULL OR JSON_VALUE(config, '$.icon') IS NULL)",
+                UtilSerializer.toJsonString(iconConfig(def.iconDataUri())), def.name());
+        if (updated != null && updated > 0) {
+            log.info("backfilled icon on existing vehicle type {}", def.name());
+        }
+    }
+
+    private static Map<String, Object> iconConfig(String dataUri) {
+        return linked(Map.entry("icon", dataUri));
     }
 
     private boolean reviveDefaultsIfSoftDeleted() {
@@ -207,8 +238,87 @@ public class ParkingDefaultsSeeder {
                 Map.entry("charge", charge));
     }
 
-    private static VehicleTypeDefault vt(String name, String alias, String description) {
-        return new VehicleTypeDefault(name, alias, description);
+    private static VehicleTypeDefault vt(String name, String alias, String description, String iconDataUri) {
+        return new VehicleTypeDefault(name, alias, description, iconDataUri);
+    }
+
+    /* -------------------- SVG icon factory --------------------
+     * Small 80x60 badges: coloured rounded background, a primitive vehicle silhouette,
+     * and a two-char label. Stored as data:image/svg+xml;base64,… so mobile clients
+     * can render them inline without a separate asset fetch.
+     */
+
+    private static String svgMotorcycle(String color, String label) {
+        return dataUri("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60' width='80' height='60'>" +
+                "<rect width='80' height='60' rx='8' fill='" + color + "'/>" +
+                "<circle cx='22' cy='40' r='7' fill='none' stroke='#fff' stroke-width='3'/>" +
+                "<circle cx='58' cy='40' r='7' fill='none' stroke='#fff' stroke-width='3'/>" +
+                "<path d='M26 38 L44 24 L54 24 L58 36' fill='none' stroke='#fff' stroke-width='3' stroke-linejoin='round'/>" +
+                "<text x='40' y='58' text-anchor='middle' fill='#fff' font-size='9' font-family='sans-serif' font-weight='700'>" + label + "</text>" +
+                "</svg>");
+    }
+
+    private static String svgCar(String color, String label) {
+        return dataUri("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60' width='80' height='60'>" +
+                "<rect width='80' height='60' rx='8' fill='" + color + "'/>" +
+                "<path d='M14 40 L20 28 L60 28 L66 40 L66 46 L14 46 Z' fill='#fff'/>" +
+                "<rect x='24' y='30' width='12' height='10' fill='" + color + "'/>" +
+                "<rect x='44' y='30' width='12' height='10' fill='" + color + "'/>" +
+                "<circle cx='24' cy='48' r='4' fill='#263238'/>" +
+                "<circle cx='56' cy='48' r='4' fill='#263238'/>" +
+                "<text x='40' y='20' text-anchor='middle' fill='#fff' font-size='10' font-family='sans-serif' font-weight='700'>" + label + "</text>" +
+                "</svg>");
+    }
+
+    private static String svgTruck(String color, String label) {
+        return dataUri("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60' width='80' height='60'>" +
+                "<rect width='80' height='60' rx='8' fill='" + color + "'/>" +
+                "<rect x='10' y='30' width='30' height='18' fill='#fff'/>" +
+                "<path d='M40 30 L54 30 L62 38 L62 48 L40 48 Z' fill='#fff'/>" +
+                "<rect x='44' y='34' width='12' height='8' fill='" + color + "'/>" +
+                "<circle cx='22' cy='50' r='4' fill='#263238'/>" +
+                "<circle cx='54' cy='50' r='4' fill='#263238'/>" +
+                "<text x='40' y='22' text-anchor='middle' fill='#fff' font-size='10' font-family='sans-serif' font-weight='700'>" + label + "</text>" +
+                "</svg>");
+    }
+
+    private static String svgBus(String color, String label) {
+        return dataUri("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60' width='80' height='60'>" +
+                "<rect width='80' height='60' rx='8' fill='" + color + "'/>" +
+                "<rect x='10' y='22' width='60' height='26' rx='3' fill='#fff'/>" +
+                "<rect x='14' y='26' width='10' height='8' fill='" + color + "'/>" +
+                "<rect x='26' y='26' width='10' height='8' fill='" + color + "'/>" +
+                "<rect x='38' y='26' width='10' height='8' fill='" + color + "'/>" +
+                "<rect x='50' y='26' width='10' height='8' fill='" + color + "'/>" +
+                "<circle cx='22' cy='50' r='4' fill='#263238'/>" +
+                "<circle cx='58' cy='50' r='4' fill='#263238'/>" +
+                "<text x='40' y='18' text-anchor='middle' fill='#fff' font-size='9' font-family='sans-serif' font-weight='700'>" + label + "</text>" +
+                "</svg>");
+    }
+
+    private static String svgSpecial(String color, String label) {
+        return dataUri("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60' width='80' height='60'>" +
+                "<rect width='80' height='60' rx='8' fill='" + color + "'/>" +
+                "<rect x='10' y='28' width='60' height='20' rx='2' fill='#fff'/>" +
+                "<rect x='32' y='18' width='16' height='10' fill='#fff'/>" +
+                "<circle cx='40' cy='16' r='3' fill='#ffeb3b'/>" +
+                "<circle cx='22' cy='50' r='4' fill='#263238'/>" +
+                "<circle cx='58' cy='50' r='4' fill='#263238'/>" +
+                "<text x='40' y='42' text-anchor='middle' fill='" + color + "' font-size='10' font-family='sans-serif' font-weight='800'>" + label + "</text>" +
+                "</svg>");
+    }
+
+    private static String svgExtra(String color, String label) {
+        return dataUri("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60' width='80' height='60'>" +
+                "<rect width='80' height='60' rx='8' fill='" + color + "'/>" +
+                "<text x='40' y='32' text-anchor='middle' fill='#fff' font-size='18' font-family='sans-serif' font-weight='800'>?</text>" +
+                "<text x='40' y='50' text-anchor='middle' fill='#fff' font-size='10' font-family='sans-serif' font-weight='700'>" + label + "</text>" +
+                "</svg>");
+    }
+
+    private static String dataUri(String svg) {
+        return "data:image/svg+xml;base64," +
+                Base64.getEncoder().encodeToString(svg.getBytes(StandardCharsets.UTF_8));
     }
 
     @SafeVarargs
@@ -218,5 +328,5 @@ public class ParkingDefaultsSeeder {
         return out;
     }
 
-    public record VehicleTypeDefault(String name, String alias, String description) {}
+    public record VehicleTypeDefault(String name, String alias, String description, String iconDataUri) {}
 }

@@ -96,9 +96,40 @@ public class PaymentDefaultsSeeder {
     public void seed() {
         seedTemplateManual();
         seedTemplateMomo();
+        refreshManualPaymentContract();
         seedMethodCash();
         seedMethodMtn();
         seedMethodAirtel();
+        refreshCashFormConfig();
+    }
+
+    /**
+     * Earlier seeds set CASH paymentDate/savedDate to generator NOW_ISO which emits ISO-8601
+     * with microseconds; KVCS manual-payment refuses that (code 105 — bad date format).
+     * Overwrite the live form_config so the two date fields use NOW_UPSTREAM_DATETIME
+     * ({@code yyyy-MM-dd HH:mm:ss}). Idempotent.
+     */
+    private void refreshCashFormConfig() {
+        jdbc.update(
+                "UPDATE payment_methods SET form_config = ?, updated_date = NOW() " +
+                        "WHERE name = ? AND deleted_at IS NULL",
+                UtilSerializer.toJsonString(cashFormConfig()), METHOD_CASH);
+    }
+
+    /**
+     * Re-apply success / response / error mapping on the manual-payment template. The upstream
+     * envelope wraps the payload under {@code manualPaymentDisplayDetails} and signals
+     * success via {@code status.code == "100"}; earlier seeds treated any HTTP 200 as success,
+     * which caused bad-request responses (status.code=105) to land as SUCCESS. Idempotent.
+     */
+    private void refreshManualPaymentContract() {
+        jdbc.update(
+                "UPDATE integration_templates SET success_criteria = ?, response_mapping = ?, " +
+                        "error_mapping = ?, updated_date = NOW() WHERE name = ? AND deleted_at IS NULL",
+                UtilSerializer.toJsonString(manualSuccess()),
+                UtilSerializer.toJsonString(manualResponseMapping()),
+                UtilSerializer.toJsonString(manualErrorMapping()),
+                TPL_MANUAL);
     }
 
     /* --------- integration templates --------- */
@@ -192,8 +223,15 @@ public class PaymentDefaultsSeeder {
     }
 
     private static Object manualSuccess() {
-        // Treat any 200/201 body as success — the upstream envelope isn't strictly parsed today.
-        return linked(Map.entry("expectedStatus", List.of(200, 201)));
+        // HTTP 200 AND upstream envelope's status.code == "100" (upstream also returns 105 etc.
+        // on bad input while still answering 200 OK).
+        return linked(
+                Map.entry("expectedStatus", List.of(200)),
+                Map.entry("bodyConditions", List.of(
+                        linked(Map.entry("path", "$.status.code"), Map.entry("op", "EQ"),
+                                Map.entry("value", "100"))
+                ))
+        );
     }
 
     private static Object manualRetry() {
@@ -209,15 +247,24 @@ public class PaymentDefaultsSeeder {
 
     private static Object manualResponseMapping() {
         return linked(
-                Map.entry("upstreamRef", "$.id"),
-                Map.entry("message",     "$.description")
+                Map.entry("upstreamRef",  "$.manualPaymentDisplayDetails.id"),
+                Map.entry("upstreamCode", "$.status.code"),
+                Map.entry("message",      "$.status.desc")
         );
     }
 
     private static Object manualErrorMapping() {
         return List.of(
-                linked(Map.entry("path", "$.code"), Map.entry("code", "UPSTREAM_REJECTED"),
-                        Map.entry("message", "manual payment rejected"), Map.entry("permanent", true))
+                // code 105 — bad input (date format etc.); permanent, caller must fix the request.
+                linked(Map.entry("path", "$.status.code"), Map.entry("value", "105"),
+                        Map.entry("code", "MANUAL_PAYMENT_BAD_REQUEST"),
+                        Map.entry("message", "upstream rejected: invalid field format"),
+                        Map.entry("permanent", true)),
+                // code 106 — dup protection (same user+amount+plate within 5 min); permanent until cool-off.
+                linked(Map.entry("path", "$.status.code"), Map.entry("value", "106"),
+                        Map.entry("code", "MANUAL_PAYMENT_DUPLICATE_WINDOW"),
+                        Map.entry("message", "duplicate within 5-minute window — retry later"),
+                        Map.entry("permanent", true))
         );
     }
 
@@ -399,8 +446,8 @@ public class PaymentDefaultsSeeder {
                 formField("dest_plate_num",  "Plate number",     "TEXT",   null,                   1, 16, true, source("FORM", null, null, null)),
                 formField("paid_by",         "Paid by (optional)","TEXT",  null,                  0, 120, false, source("FORM", null, null, null)),
                 formField("paymentRef",      null,               "TEXT",   null,                   1, 60, false, source("AUTO", null, null, "UUID")),
-                formField("paymentDate",     null,               "TEXT",   null,                   0, 40, false, source("AUTO", null, null, "NOW_ISO")),
-                formField("savedDate",       null,               "TEXT",   null,                   0, 40, false, source("AUTO", null, null, "NOW_ISO")),
+                formField("paymentDate",     null,               "TEXT",   null,                   0, 40, false, source("AUTO", null, null, "NOW_UPSTREAM_DATETIME")),
+                formField("savedDate",       null,               "TEXT",   null,                   0, 40, false, source("AUTO", null, null, "NOW_UPSTREAM_DATETIME")),
                 formField("id",              null,               "TEXT",   null,                   1, 40, false, source("AUTO", null, null, "UUID")),
                 formField("savedBy",         null,               "TEXT",   null,                   1, 40, false, source("TOKEN", "userId", null, null)),
                 formField("savedByUserId",   null,               "TEXT",   null,                   1, 40, false, source("TOKEN", "userId", null, null)),
