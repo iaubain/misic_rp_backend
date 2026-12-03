@@ -139,7 +139,7 @@ public class IntegrationCallExecutor {
                 startedAt, redactKeys);
 
         return new IntegrationCallResult(correlationId, template.getName(), success, permanent, statusCode,
-                responseHeaders, rawResponseBody, mapped, attempt, elapsedMs, errorCode, errorMessage);
+                responseHeaders, bodyString, rawResponseBody, mapped, attempt, elapsedMs, errorCode, errorMessage);
     }
 
     private ResponseEntity<String> invoke(RestClient client, String method, String url,

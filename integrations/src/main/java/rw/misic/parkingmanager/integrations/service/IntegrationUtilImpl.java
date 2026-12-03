@@ -53,7 +53,7 @@ public class IntegrationUtilImpl implements IntegrationUtil {
         IntegrationTemplate template = templateRepo.findByName(templateName).orElse(null);
         if (template == null || !template.isEnabled()) {
             log.warn("sync invoke: template '{}' missing or disabled", templateName);
-            return new IntegrationCallResult(correlationId, templateName, false, true, 0, Map.of(), null,
+            return new IntegrationCallResult(correlationId, templateName, false, true, 0, Map.of(), null, null,
                     Map.of(), 0, 0, "TEMPLATE_UNAVAILABLE",
                     "integration template '" + templateName + "' missing or disabled");
         }

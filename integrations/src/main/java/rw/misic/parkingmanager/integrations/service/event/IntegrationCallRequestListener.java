@@ -57,7 +57,7 @@ public class IntegrationCallRequestListener implements DomainEventHandler<Integr
             log.warn("async invoke: template '{}' missing or disabled", req.templateName());
             events.publish(DomainEvent.of(RESULT_TYPE, SOURCE, req.correlationId(),
                     new IntegrationCallResult(req.correlationId(), req.templateName(), false, true, 0, Map.of(),
-                            null, Map.of(), 0, 0, "TEMPLATE_UNAVAILABLE",
+                            null, null, Map.of(), 0, 0, "TEMPLATE_UNAVAILABLE",
                             "integration template '" + req.templateName() + "' missing or disabled")));
             return;
         }

@@ -27,7 +27,8 @@ import java.util.Date;
         indexes = {
                 @Index(name = "ix_payment_transactions_status_created", columnList = "status, created_date"),
                 @Index(name = "ix_payment_transactions_user", columnList = "user_id"),
-                @Index(name = "ix_payment_transactions_destination", columnList = "destination_ref")
+                @Index(name = "ix_payment_transactions_destination", columnList = "destination_ref"),
+                @Index(name = "ix_payment_transactions_next_check", columnList = "status, next_check_status_at")
         }
 )
 @Getter
@@ -83,4 +84,27 @@ public class PaymentTransaction extends BaseEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "mapped_response")
     private JsonNode mappedResponse;
+
+    /** Rendered request body actually sent on the wire (JSON string). */
+    @Column(name = "raw_request", columnDefinition = "TEXT")
+    private String rawRequest;
+
+    /** Raw response body received from upstream (callback body replaces this when callback fires). */
+    @Column(name = "raw_response", columnDefinition = "TEXT")
+    private String rawResponse;
+
+    /* ---- Check-status loop ---- */
+
+    /** When the status-check scheduler should next probe this transaction. Null = no pending check. */
+    @Column(name = "next_check_status_at")
+    private Date nextCheckStatusAt;
+
+    /** Last time we called the check-status template for this txn. */
+    @Column(name = "last_check_status_at")
+    private Date lastCheckStatusAt;
+
+    /** How many times we've called the check-status template. Compared against the method's maxRetries cap. */
+    @Column(name = "check_retry_count", nullable = false)
+    private int checkRetryCount;
 }
+

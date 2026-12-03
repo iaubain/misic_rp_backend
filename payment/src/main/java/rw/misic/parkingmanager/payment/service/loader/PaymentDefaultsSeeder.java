@@ -17,6 +17,8 @@ import rw.misic.parkingmanager.payment.repository.write.parking_manager.PaymentM
 import rw.misic.parkingmanager.utilities.UtilSerializer;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +44,34 @@ public class PaymentDefaultsSeeder {
 
     public static final String PAYMENT_SP_ID_MTN    = "2484";
     public static final String PAYMENT_SP_ID_AIRTEL = "3382";
+
+    /* ---- Icons: simple inline SVGs, base64-encoded as data URIs for inline <img src=…> use. ---- */
+
+    private static final String ICON_CASH = dataUri(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' width='64' height='64'>" +
+            "<rect width='64' height='64' rx='12' fill='#2e7d32'/>" +
+            "<text x='50%' y='57%' text-anchor='middle' fill='#ffffff' " +
+            "font-family='sans-serif' font-size='18' font-weight='700'>RWF</text>" +
+            "</svg>");
+
+    private static final String ICON_MTN = dataUri(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' width='64' height='64'>" +
+            "<circle cx='32' cy='32' r='30' fill='#ffcb05'/>" +
+            "<text x='50%' y='58%' text-anchor='middle' fill='#0033a0' " +
+            "font-family='sans-serif' font-size='18' font-weight='800'>MTN</text>" +
+            "</svg>");
+
+    private static final String ICON_AIRTEL = dataUri(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' width='64' height='64'>" +
+            "<rect width='64' height='64' rx='12' fill='#e4002b'/>" +
+            "<text x='50%' y='58%' text-anchor='middle' fill='#ffffff' " +
+            "font-family='sans-serif' font-size='14' font-weight='700'>airtel</text>" +
+            "</svg>");
+
+    private static String dataUri(String svg) {
+        return "data:image/svg+xml;base64," +
+                Base64.getEncoder().encodeToString(svg.getBytes(StandardCharsets.UTF_8));
+    }
 
     private final IntegrationTemplateReadRepository templateReadRepo;
     private final IntegrationTemplateWriteRepository templateWriteRepo;
@@ -268,10 +298,16 @@ public class PaymentDefaultsSeeder {
     /* --------- payment methods --------- */
 
     private void seedMethodCash() {
-        if (methodReadRepo.findByName(METHOD_CASH).isPresent()) return;
-        if (reviveMethodIfSoftDeleted(METHOD_CASH, PaymentKind.CASH, TPL_MANUAL, cashFormConfig(), cashResponseMapping(), 1)) return;
+        if (methodReadRepo.findByName(METHOD_CASH).isPresent()) {
+            backfillAliasIcon(METHOD_CASH, "Cash", ICON_CASH);
+            return;
+        }
+        if (reviveMethodIfSoftDeleted(METHOD_CASH, "Cash", ICON_CASH, PaymentKind.CASH, TPL_MANUAL,
+                cashFormConfig(), cashResponseMapping(), 1)) return;
         PaymentMethod m = new PaymentMethod();
         m.setName(METHOD_CASH);
+        m.setAlias("Cash");
+        m.setIcon(ICON_CASH);
         m.setKind(PaymentKind.CASH);
         m.setIntegrationTemplate(TPL_MANUAL);
         m.setEnabled(true);
@@ -283,11 +319,16 @@ public class PaymentDefaultsSeeder {
     }
 
     private void seedMethodMtn() {
-        if (methodReadRepo.findByName(METHOD_MTN).isPresent()) return;
-        if (reviveMethodIfSoftDeleted(METHOD_MTN, PaymentKind.MOMO, TPL_MOMO,
+        if (methodReadRepo.findByName(METHOD_MTN).isPresent()) {
+            backfillAliasIcon(METHOD_MTN, "MTN MoMo", ICON_MTN);
+            return;
+        }
+        if (reviveMethodIfSoftDeleted(METHOD_MTN, "MTN MoMo", ICON_MTN, PaymentKind.MOMO, TPL_MOMO,
                 momoFormConfig(PAYMENT_SP_ID_MTN), momoResponseMappingMethod(), 2)) return;
         PaymentMethod m = new PaymentMethod();
         m.setName(METHOD_MTN);
+        m.setAlias("MTN MoMo");
+        m.setIcon(ICON_MTN);
         m.setKind(PaymentKind.MOMO);
         m.setIntegrationTemplate(TPL_MOMO);
         m.setEnabled(true);
@@ -299,11 +340,16 @@ public class PaymentDefaultsSeeder {
     }
 
     private void seedMethodAirtel() {
-        if (methodReadRepo.findByName(METHOD_AIRTEL).isPresent()) return;
-        if (reviveMethodIfSoftDeleted(METHOD_AIRTEL, PaymentKind.MOMO, TPL_MOMO,
+        if (methodReadRepo.findByName(METHOD_AIRTEL).isPresent()) {
+            backfillAliasIcon(METHOD_AIRTEL, "Airtel Money", ICON_AIRTEL);
+            return;
+        }
+        if (reviveMethodIfSoftDeleted(METHOD_AIRTEL, "Airtel Money", ICON_AIRTEL, PaymentKind.MOMO, TPL_MOMO,
                 momoFormConfig(PAYMENT_SP_ID_AIRTEL), momoResponseMappingMethod(), 3)) return;
         PaymentMethod m = new PaymentMethod();
         m.setName(METHOD_AIRTEL);
+        m.setAlias("Airtel Money");
+        m.setIcon(ICON_AIRTEL);
         m.setKind(PaymentKind.MOMO);
         m.setIntegrationTemplate(TPL_MOMO);
         m.setEnabled(true);
@@ -314,16 +360,32 @@ public class PaymentDefaultsSeeder {
         log.info("seeded payment method {}", METHOD_AIRTEL);
     }
 
-    private boolean reviveMethodIfSoftDeleted(String name, PaymentKind kind, String tpl,
+    /**
+     * Fill in {@code alias} + {@code icon} on an existing row ONLY when they're currently NULL —
+     * so operator edits survive, but newly-added columns get their canonical defaults on boot
+     * without a full row recreation.
+     */
+    private void backfillAliasIcon(String name, String alias, String icon) {
+        Integer updated = jdbc.update(
+                "UPDATE payment_methods SET alias = COALESCE(alias, ?), icon = COALESCE(icon, ?), " +
+                        "updated_date = NOW() WHERE name = ? AND (alias IS NULL OR icon IS NULL)",
+                alias, icon, name);
+        if (updated != null && updated > 0) {
+            log.info("backfilled alias/icon on existing payment method {}", name);
+        }
+    }
+
+    private boolean reviveMethodIfSoftDeleted(String name, String alias, String icon,
+                                              PaymentKind kind, String tpl,
                                               Object formConfig, Object responseMap, int priority) {
         Integer count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM payment_methods WHERE name = ? AND deleted_at IS NOT NULL",
                 Integer.class, name);
         if (count == null || count == 0) return false;
         jdbc.update("UPDATE payment_methods SET deleted_at = NULL, enabled = TRUE, " +
-                        "kind = ?, integration_template = ?, priority = ?, form_config = ?, " +
-                        "response_mapping = ?, updated_date = NOW() WHERE name = ?",
-                kind.name(), tpl, priority,
+                        "alias = ?, icon = ?, kind = ?, integration_template = ?, priority = ?, " +
+                        "form_config = ?, response_mapping = ?, updated_date = NOW() WHERE name = ?",
+                alias, icon, kind.name(), tpl, priority,
                 UtilSerializer.toJsonString(formConfig), UtilSerializer.toJsonString(responseMap), name);
         log.info("revived soft-deleted payment method {}", name);
         return true;

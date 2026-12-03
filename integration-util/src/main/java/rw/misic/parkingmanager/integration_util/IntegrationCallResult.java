@@ -20,6 +20,7 @@ public record IntegrationCallResult(
         boolean permanent,                 // true → terminal failure; retries won't help
         int     statusCode,                // 0 when the call never landed (IOException, etc.)
         Map<String, String> responseHeaders,
+        String  requestBody,               // rendered body actually sent on the wire (redacted mirror lives in the log)
         String  responseBody,              // raw, for consumers that want the whole thing
         Map<String, Object> mappedResponse,// template.responseMapping applied, null if none
         int     attemptCount,
