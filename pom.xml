@@ -25,9 +25,12 @@
         <module>identity-util</module>
         <module>identity_provider</module>
         <module>tariff</module>
+        <module>integration-util</module>
         <module>integrations</module>
         <module>notification-util</module>
         <module>notification</module>
+        <module>payment-util</module>
+        <module>payment</module>
         <module>parking_operations</module>
         <module>application</module>
     </modules>
@@ -119,6 +122,21 @@
             <dependency>
                 <groupId>rw.misic</groupId>
                 <artifactId>notification</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>rw.misic</groupId>
+                <artifactId>integration-util</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>rw.misic</groupId>
+                <artifactId>payment-util</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>rw.misic</groupId>
+                <artifactId>payment</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

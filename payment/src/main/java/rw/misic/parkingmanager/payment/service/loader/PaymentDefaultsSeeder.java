@@ -1,0 +1,414 @@
+package rw.misic.parkingmanager.payment.service.loader;
+
+import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+import rw.misic.parkingmanager.integrations.models.database.parking_manager.IntegrationTemplate;
+import rw.misic.parkingmanager.integrations.repository.read.parking_manager.IntegrationTemplateReadRepository;
+import rw.misic.parkingmanager.integrations.repository.write.parking_manager.IntegrationTemplateWriteRepository;
+import rw.misic.parkingmanager.payment.models.common.PaymentKind;
+import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentMethod;
+import rw.misic.parkingmanager.payment.repository.read.parking_manager.PaymentMethodReadRepository;
+import rw.misic.parkingmanager.payment.repository.write.parking_manager.PaymentMethodWriteRepository;
+import rw.misic.parkingmanager.utilities.UtilSerializer;
+
+import javax.sql.DataSource;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Seeds the canonical integration templates + payment methods for the MVP flows:
+ * CASH (manualPayment/create), MTN MoMo and Airtel Money (initiatePaymentRequest/).
+ *
+ * <p>Idempotent on name — existing rows are not touched. Soft-deleted rows are revived via
+ * native UPDATE (same pattern as {@code NotificationTemplateSeeder}).
+ */
+@Component
+public class PaymentDefaultsSeeder {
+
+    private static final Logger log = LoggerFactory.getLogger(PaymentDefaultsSeeder.class);
+
+    public static final String TPL_MANUAL = "misic-manual-payment";
+    public static final String TPL_MOMO   = "misic-momo-initiate-payment";
+
+    public static final String METHOD_CASH   = "CASH_FIELD";
+    public static final String METHOD_MTN    = "MOMO_MTN";
+    public static final String METHOD_AIRTEL = "MOMO_AIRTEL";
+
+    public static final String PAYMENT_SP_ID_MTN    = "2484";
+    public static final String PAYMENT_SP_ID_AIRTEL = "3382";
+
+    private final IntegrationTemplateReadRepository templateReadRepo;
+    private final IntegrationTemplateWriteRepository templateWriteRepo;
+    private final PaymentMethodReadRepository methodReadRepo;
+    private final PaymentMethodWriteRepository methodWriteRepo;
+    private final JdbcTemplate jdbc;
+
+    public PaymentDefaultsSeeder(IntegrationTemplateReadRepository templateReadRepo,
+                                 IntegrationTemplateWriteRepository templateWriteRepo,
+                                 PaymentMethodReadRepository methodReadRepo,
+                                 PaymentMethodWriteRepository methodWriteRepo,
+                                 @Qualifier("parkingManagerWriteDataSource") DataSource ds) {
+        this.templateReadRepo = templateReadRepo;
+        this.templateWriteRepo = templateWriteRepo;
+        this.methodReadRepo = methodReadRepo;
+        this.methodWriteRepo = methodWriteRepo;
+        this.jdbc = new JdbcTemplate(ds);
+    }
+
+    @PostConstruct
+    @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
+    public void seed() {
+        seedTemplateManual();
+        seedTemplateMomo();
+        seedMethodCash();
+        seedMethodMtn();
+        seedMethodAirtel();
+    }
+
+    /* --------- integration templates --------- */
+
+    private void seedTemplateManual() {
+        if (templateReadRepo.findByName(TPL_MANUAL).isPresent()) return;
+        if (reviveTemplateIfSoftDeleted(TPL_MANUAL,
+                "http://misichost1.galaxygroup.biz:20109/KVCSPaymentsManager/payments/manualPayment/create",
+                manualHeaders(), manualBody(), manualSuccess(), manualRetry(), manualResponseMapping(),
+                manualErrorMapping(), 20_000L)) return;
+
+        IntegrationTemplate t = new IntegrationTemplate();
+        t.setName(TPL_MANUAL);
+        t.setMethod("POST");
+        t.setUrlTemplate("http://misichost1.galaxygroup.biz:20109/KVCSPaymentsManager/payments/manualPayment/create");
+        t.setHeaders(UtilSerializer.toJsonNode(manualHeaders()));
+        t.setBodyContentType("application/json");
+        t.setBodyTemplate(UtilSerializer.toJsonNode(manualBody()));
+        t.setTimeoutMs(20_000L);
+        t.setRetry(UtilSerializer.toJsonNode(manualRetry()));
+        t.setSuccessCriteria(UtilSerializer.toJsonNode(manualSuccess()));
+        t.setResponseMapping(UtilSerializer.toJsonNode(manualResponseMapping()));
+        t.setErrorMapping(UtilSerializer.toJsonNode(manualErrorMapping()));
+        t.setEnabled(true);
+        templateWriteRepo.save(t);
+        log.info("seeded integration template {}", TPL_MANUAL);
+    }
+
+    private void seedTemplateMomo() {
+        if (templateReadRepo.findByName(TPL_MOMO).isPresent()) return;
+        if (reviveTemplateIfSoftDeleted(TPL_MOMO,
+                "http://misichost1.galaxygroup.biz/KVCSPaymentsManagerV3/payments/initiatePaymentRequest/",
+                momoHeaders(), momoBody(), momoSuccess(), momoRetry(), momoResponseMapping(),
+                momoErrorMapping(), 30_000L)) return;
+
+        IntegrationTemplate t = new IntegrationTemplate();
+        t.setName(TPL_MOMO);
+        t.setMethod("POST");
+        t.setUrlTemplate("http://misichost1.galaxygroup.biz/KVCSPaymentsManagerV3/payments/initiatePaymentRequest/");
+        t.setHeaders(UtilSerializer.toJsonNode(momoHeaders()));
+        t.setBodyContentType("application/json");
+        t.setBodyTemplate(UtilSerializer.toJsonNode(momoBody()));
+        t.setTimeoutMs(30_000L);
+        t.setRetry(UtilSerializer.toJsonNode(momoRetry()));
+        t.setSuccessCriteria(UtilSerializer.toJsonNode(momoSuccess()));
+        t.setResponseMapping(UtilSerializer.toJsonNode(momoResponseMapping()));
+        t.setErrorMapping(UtilSerializer.toJsonNode(momoErrorMapping()));
+        t.setEnabled(true);
+        templateWriteRepo.save(t);
+        log.info("seeded integration template {}", TPL_MOMO);
+    }
+
+    private boolean reviveTemplateIfSoftDeleted(String name, String url, Object headers, Object body,
+                                                Object success, Object retry, Object responseMap,
+                                                Object errMap, long timeoutMs) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM integration_templates WHERE name = ? AND deleted_at IS NOT NULL",
+                Integer.class, name);
+        if (count == null || count == 0) return false;
+        jdbc.update("UPDATE integration_templates SET deleted_at = NULL, enabled = TRUE, " +
+                        "url_template = ?, headers = ?, body_template = ?, success_criteria = ?, retry = ?, " +
+                        "response_mapping = ?, error_mapping = ?, timeout_ms = ?, updated_date = NOW() WHERE name = ?",
+                url, UtilSerializer.toJsonString(headers), UtilSerializer.toJsonString(body),
+                UtilSerializer.toJsonString(success), UtilSerializer.toJsonString(retry),
+                UtilSerializer.toJsonString(responseMap), UtilSerializer.toJsonString(errMap),
+                timeoutMs, name);
+        log.info("revived soft-deleted integration template {}", name);
+        return true;
+    }
+
+    private static Object manualHeaders() {
+        return linked(Map.entry("Content-Type", "application/json"));
+    }
+
+    private static Object manualBody() {
+        return linked(
+                Map.entry("id",              "${id}"),
+                Map.entry("amount",          "${amount}"),
+                Map.entry("paymentDate",     "${paymentDate}"),
+                Map.entry("paymentRef",      "${paymentRef}"),
+                Map.entry("paymentRefType",  0),
+                Map.entry("paymentMode",     1468),
+                Map.entry("dest_plate_num",  "${dest_plate_num}"),
+                Map.entry("paid_by",         "${paid_by}"),
+                Map.entry("savedBy",         "${savedBy}"),
+                Map.entry("savedByName",     "${savedByName}"),
+                Map.entry("savedByUserName", "${savedByUserName}"),
+                Map.entry("savedByUserId",   "${savedByUserId}"),
+                Map.entry("savedDate",       "${savedDate}")
+        );
+    }
+
+    private static Object manualSuccess() {
+        // Treat any 200/201 body as success — the upstream envelope isn't strictly parsed today.
+        return linked(Map.entry("expectedStatus", List.of(200, 201)));
+    }
+
+    private static Object manualRetry() {
+        return linked(
+                Map.entry("maxAttempts", 3),
+                Map.entry("initialBackoffMs", 500),
+                Map.entry("backoffMultiplier", 2.0),
+                Map.entry("maxBackoffMs", 5_000),
+                Map.entry("retryableStatusCodes", List.of(502, 503, 504, 408, 429)),
+                Map.entry("retryOnIoError", true)
+        );
+    }
+
+    private static Object manualResponseMapping() {
+        return linked(
+                Map.entry("upstreamRef", "$.id"),
+                Map.entry("message",     "$.description")
+        );
+    }
+
+    private static Object manualErrorMapping() {
+        return List.of(
+                linked(Map.entry("path", "$.code"), Map.entry("code", "UPSTREAM_REJECTED"),
+                        Map.entry("message", "manual payment rejected"), Map.entry("permanent", true))
+        );
+    }
+
+    private static Object momoHeaders() {
+        return linked(Map.entry("Content-Type", "application/json"));
+    }
+
+    private static Object momoBody() {
+        return linked(
+                Map.entry("paymentRef",         "${paymentRef}"),
+                Map.entry("amount",             "${amount}"),
+                Map.entry("paymentSPAccountId", "${paymentSPAccountId}"),
+                Map.entry("destAccountId",      "${destAccountId}"),
+                Map.entry("paymentSPId",        "${paymentSPId}"),
+                Map.entry("destChargeId",       "${destChargeId}"),
+                Map.entry("descr",              "${descr}"),
+                Map.entry("initiatedByUserId",  "${initiatedByUserId}"),
+                Map.entry("initiatedByMsisdn",  "${initiatedByMsisdn}")
+        );
+    }
+
+    private static Object momoSuccess() {
+        // 200 + REQUESTSTATUS in {"200","301"} (immediate OK or pending-PIN). Other codes are failures.
+        return linked(
+                Map.entry("expectedStatus", List.of(200)),
+                Map.entry("bodyConditions", List.of(
+                        linked(Map.entry("path", "$.REQUESTSTATUS"), Map.entry("op", "IN"),
+                                Map.entry("value", List.of("200", "301")))
+                ))
+        );
+    }
+
+    private static Object momoRetry() {
+        return linked(
+                Map.entry("maxAttempts", 3),
+                Map.entry("initialBackoffMs", 1_000),
+                Map.entry("backoffMultiplier", 2.0),
+                Map.entry("maxBackoffMs", 10_000),
+                Map.entry("retryableStatusCodes", List.of(502, 503, 504, 408, 429, 500)),
+                Map.entry("retryOnIoError", true)
+        );
+    }
+
+    private static Object momoResponseMapping() {
+        return linked(
+                Map.entry("upstreamRef",    "$.paymentRef"),
+                Map.entry("statusHint",     "$.REQUESTSTATUS"),
+                Map.entry("statusDesc",     "$.REQUESTSTATUSDESC"),
+                Map.entry("responderCode",  "$.RESPONDERSTATUS")
+        );
+    }
+
+    private static Object momoErrorMapping() {
+        return List.of(
+                mapRow("$.REQUESTSTATUS", "400", "MOMO_REJECTED",         "Subscriber rejected the PIN prompt",    true),
+                mapRow("$.REQUESTSTATUS", "401", "MOMO_UNAUTHORISED",     "Operator not authorised for this plate", true),
+                mapRow("$.REQUESTSTATUS", "402", "MOMO_INSUFFICIENT",     "Insufficient balance",                   true),
+                mapRow("$.REQUESTSTATUS", "403", "MOMO_CAP_REACHED",      "Daily/monthly MoMo cap reached",         true),
+                mapRow("$.REQUESTSTATUS", "404", "MOMO_DEST_NOT_FOUND",   "Destination not found",                  true),
+                mapRow("$.REQUESTSTATUS", "406", "MOMO_SP_MISMATCH",      "MSISDN not on the declared SP",          true),
+                mapRow("$.REQUESTSTATUS", "408", "MOMO_PIN_TIMEOUT",      "Subscriber never confirmed PIN",         true),
+                mapRow("$.REQUESTSTATUS", "409", "MOMO_DUPLICATE",        "Duplicate paymentRef (first call wins)", true),
+                mapRow("$.REQUESTSTATUS", "500", "MOMO_UPSTREAM_ERROR",   "MoMo gateway internal error",            false),
+                mapRow("$.REQUESTSTATUS", "503", "MOMO_UPSTREAM_OUTAGE",  "MoMo partner outage",                    false)
+        );
+    }
+
+    private static Map<String, Object> mapRow(String path, String value, String code, String message, boolean permanent) {
+        return linked(
+                Map.entry("path", path),
+                Map.entry("value", value),
+                Map.entry("code", code),
+                Map.entry("message", message),
+                Map.entry("permanent", permanent)
+        );
+    }
+
+    /* --------- payment methods --------- */
+
+    private void seedMethodCash() {
+        if (methodReadRepo.findByName(METHOD_CASH).isPresent()) return;
+        if (reviveMethodIfSoftDeleted(METHOD_CASH, PaymentKind.CASH, TPL_MANUAL, cashFormConfig(), cashResponseMapping(), 1)) return;
+        PaymentMethod m = new PaymentMethod();
+        m.setName(METHOD_CASH);
+        m.setKind(PaymentKind.CASH);
+        m.setIntegrationTemplate(TPL_MANUAL);
+        m.setEnabled(true);
+        m.setPriority(1);
+        m.setFormConfig(UtilSerializer.toJsonNode(cashFormConfig()));
+        m.setResponseMapping(UtilSerializer.toJsonNode(cashResponseMapping()));
+        methodWriteRepo.save(m);
+        log.info("seeded payment method {}", METHOD_CASH);
+    }
+
+    private void seedMethodMtn() {
+        if (methodReadRepo.findByName(METHOD_MTN).isPresent()) return;
+        if (reviveMethodIfSoftDeleted(METHOD_MTN, PaymentKind.MOMO, TPL_MOMO,
+                momoFormConfig(PAYMENT_SP_ID_MTN), momoResponseMappingMethod(), 2)) return;
+        PaymentMethod m = new PaymentMethod();
+        m.setName(METHOD_MTN);
+        m.setKind(PaymentKind.MOMO);
+        m.setIntegrationTemplate(TPL_MOMO);
+        m.setEnabled(true);
+        m.setPriority(2);
+        m.setFormConfig(UtilSerializer.toJsonNode(momoFormConfig(PAYMENT_SP_ID_MTN)));
+        m.setResponseMapping(UtilSerializer.toJsonNode(momoResponseMappingMethod()));
+        methodWriteRepo.save(m);
+        log.info("seeded payment method {}", METHOD_MTN);
+    }
+
+    private void seedMethodAirtel() {
+        if (methodReadRepo.findByName(METHOD_AIRTEL).isPresent()) return;
+        if (reviveMethodIfSoftDeleted(METHOD_AIRTEL, PaymentKind.MOMO, TPL_MOMO,
+                momoFormConfig(PAYMENT_SP_ID_AIRTEL), momoResponseMappingMethod(), 3)) return;
+        PaymentMethod m = new PaymentMethod();
+        m.setName(METHOD_AIRTEL);
+        m.setKind(PaymentKind.MOMO);
+        m.setIntegrationTemplate(TPL_MOMO);
+        m.setEnabled(true);
+        m.setPriority(3);
+        m.setFormConfig(UtilSerializer.toJsonNode(momoFormConfig(PAYMENT_SP_ID_AIRTEL)));
+        m.setResponseMapping(UtilSerializer.toJsonNode(momoResponseMappingMethod()));
+        methodWriteRepo.save(m);
+        log.info("seeded payment method {}", METHOD_AIRTEL);
+    }
+
+    private boolean reviveMethodIfSoftDeleted(String name, PaymentKind kind, String tpl,
+                                              Object formConfig, Object responseMap, int priority) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payment_methods WHERE name = ? AND deleted_at IS NOT NULL",
+                Integer.class, name);
+        if (count == null || count == 0) return false;
+        jdbc.update("UPDATE payment_methods SET deleted_at = NULL, enabled = TRUE, " +
+                        "kind = ?, integration_template = ?, priority = ?, form_config = ?, " +
+                        "response_mapping = ?, updated_date = NOW() WHERE name = ?",
+                kind.name(), tpl, priority,
+                UtilSerializer.toJsonString(formConfig), UtilSerializer.toJsonString(responseMap), name);
+        log.info("revived soft-deleted payment method {}", name);
+        return true;
+    }
+
+    /* --------- form configs --------- */
+
+    private static List<Map<String, Object>> cashFormConfig() {
+        return List.of(
+                formField("amount",          "Amount",           "NUMBER", "^\\d+(\\.\\d{1,2})?$", 1, 10, true, source("FORM", null, null, null)),
+                formField("dest_plate_num",  "Plate number",     "TEXT",   null,                   1, 16, true, source("FORM", null, null, null)),
+                formField("paid_by",         "Paid by (optional)","TEXT",  null,                  0, 120, false, source("FORM", null, null, null)),
+                formField("paymentRef",      null,               "TEXT",   null,                   1, 60, false, source("AUTO", null, null, "UUID")),
+                formField("paymentDate",     null,               "TEXT",   null,                   0, 40, false, source("AUTO", null, null, "NOW_ISO")),
+                formField("savedDate",       null,               "TEXT",   null,                   0, 40, false, source("AUTO", null, null, "NOW_ISO")),
+                formField("id",              null,               "TEXT",   null,                   1, 40, false, source("AUTO", null, null, "UUID")),
+                formField("savedBy",         null,               "TEXT",   null,                   1, 40, false, source("TOKEN", "userId", null, null)),
+                formField("savedByUserId",   null,               "TEXT",   null,                   1, 40, false, source("TOKEN", "userId", null, null)),
+                formField("savedByUserName", null,               "TEXT",   null,                   1, 40, false, source("TOKEN", "userId", null, null)),
+                formField("savedByName",     null,               "TEXT",   null,                   0, 120, false, source("TOKEN", "names", null, null))
+        );
+    }
+
+    private static List<Map<String, Object>> momoFormConfig(String paymentSPId) {
+        return List.of(
+                formField("amount",             "Amount",             "NUMBER", "^\\d+$",                           1, 10, true, source("FORM", null, null, null)),
+                formField("paymentSPAccountId", "Payer MSISDN",       "TEXT",   "^2507[2-9]\\d{7}$",               12, 12, true, source("FORM", null, null, null)),
+                formField("destAccountId",     "Plate number",        "TEXT",   null,                               1, 16, true, source("FORM", null, null, null)),
+                formField("destChargeId",      "Ticket id",           "TEXT",   null,                               1, 120, true, source("FORM", null, null, null)),
+                formField("descr",             "Description",         "TEXT",   null,                               1, 60, true, source("FORM", null, null, null)),
+                formField("paymentSPId",       null,                  "TEXT",   null,                               0, 8,  false, source("STATIC", null, paymentSPId, null)),
+                formField("paymentRef",        null,                  "TEXT",   null,                               1, 60, false, source("AUTO", null, null, "UUID")),
+                formField("initiatedByUserId", null,                  "TEXT",   null,                               1, 40, false, source("TOKEN", "userId", null, null)),
+                formField("initiatedByMsisdn", null,                  "TEXT",   null,                               1, 20, false, source("TOKEN", "phoneNumber", null, null))
+        );
+    }
+
+    private static Map<String, Object> cashResponseMapping() {
+        return linked(Map.entry("upstreamRef", "upstreamRef"), Map.entry("message", "message"));
+    }
+
+    private static Map<String, Object> momoResponseMappingMethod() {
+        return linked(
+                Map.entry("upstreamRef",   "upstreamRef"),
+                Map.entry("statusHint",    "statusHint"),
+                Map.entry("statusDesc",    "statusDesc"),
+                Map.entry("responderCode", "responderCode")
+        );
+    }
+
+    /* --------- helpers --------- */
+
+    private static Map<String, Object> formField(String name, String alias, String type, String regex,
+                                                 int min, int max, boolean visible,
+                                                 Map<String, Object> valueSrc) {
+        Map<String, Object> validation = new LinkedHashMap<>();
+        if (regex != null) validation.put("regex", regex);
+        validation.put("min", min);
+        validation.put("max", max);
+        validation.put("required", visible); // visible fields are required; hidden server-sourced are auto-populated
+        return linked(
+                Map.entry("fieldName", name),
+                Map.entry("alias", alias == null ? "" : alias),
+                Map.entry("typeConfiguration", linked(
+                        Map.entry("type", type),
+                        Map.entry("validation", validation)
+                )),
+                Map.entry("value", valueSrc),
+                Map.entry("isVisible", visible)
+        );
+    }
+
+    private static Map<String, Object> source(String src, String path, String value, String generator) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("source", src);
+        if (path != null) out.put("path", path);
+        if (value != null) out.put("value", value);
+        if (generator != null) out.put("generator", generator);
+        return out;
+    }
+
+    @SafeVarargs
+    private static <V> Map<String, V> linked(Map.Entry<String, V>... entries) {
+        Map<String, V> out = new LinkedHashMap<>();
+        for (Map.Entry<String, V> e : entries) out.put(e.getKey(), e.getValue());
+        return out;
+    }
+}
