@@ -67,4 +67,16 @@ public class ParkingLogArch extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private ParkingStatus status;
+
+    @Column(name = "existing_balance", precision = 18, scale = 2)
+    private BigDecimal existingBalance;
+
+    @Column(name = "billing_recorded")
+    private Boolean billingRecorded;
+
+    @Column(name = "billing_upstream_ref", length = 120)
+    private String billingUpstreamRef;
+
+    @Column(name = "billing_last_error", length = 1000)
+    private String billingLastError;
 }

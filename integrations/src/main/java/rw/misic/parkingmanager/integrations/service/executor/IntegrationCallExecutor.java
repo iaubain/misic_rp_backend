@@ -69,7 +69,13 @@ public class IntegrationCallExecutor {
         String bodyString = null;
         JsonNode bodyRendered = TemplateRenderer.renderJson(template.getBodyTemplate(), context);
         if (bodyRendered != null && !bodyRendered.isNull() && !bodyRendered.isMissingNode()) {
-            bodyString = UtilSerializer.toJsonString(bodyRendered);
+            // For non-JSON content types with a textual payload, send the raw string without
+            // JSON quoting — otherwise a plate "RAK433N" would go on the wire as "\"RAK433N\"".
+            String ct = template.getBodyContentType();
+            boolean rawText = bodyRendered.isTextual() && ct != null
+                    && (ct.startsWith("text/") || ct.equals("*/*")
+                            || ct.startsWith("application/x-www-form-urlencoded"));
+            bodyString = rawText ? bodyRendered.asString() : UtilSerializer.toJsonString(bodyRendered);
         }
 
         RetryPolicy retry = RetryPolicy.fromJson(template.getRetry());

@@ -32,4 +32,20 @@ public interface ParkingLogReadRepository
 
     /** Completed logs older than {@code cutoff} — archive candidates. */
     List<ParkingLog> findAllByStatusAndCreatedDateLessThan(ParkingStatus status, Date cutoff);
+
+    /**
+     * Completed logs that never had their billing confirmed yet — pre-archive retry picks
+     * these up for a final attempt before {@link rw.misic.parkingmanager.operations.service.scheduler.EndOfDayArchiveScheduler}
+     * moves them to the arch table.
+     */
+    @Query("""
+            select pl from ParkingLog pl
+            where pl.status = :status
+              and pl.billingRecorded = false
+              and pl.parkingChargeId is not null
+              and pl.parkOutTime <= :olderThan
+            order by pl.parkOutTime asc
+            """)
+    List<ParkingLog> findBillingRetryCandidates(ParkingStatus status, Date olderThan,
+                                                org.springframework.data.domain.Pageable page);
 }

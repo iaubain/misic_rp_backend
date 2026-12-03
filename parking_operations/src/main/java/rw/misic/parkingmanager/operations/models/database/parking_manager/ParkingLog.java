@@ -80,4 +80,32 @@ public class ParkingLog extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
     private ParkingStatus status;
+
+    /**
+     * Outstanding parking debt fetched from the upstream accounts service after park-in.
+     * Default 0 until the async {@code misic-get-vehicle-debt} call lands. Negative values
+     * from upstream (e.g. {@code -1320.0}) are stored as a positive owed amount.
+     */
+    @Column(name = "existing_balance", nullable = false, precision = 18, scale = 2)
+    private BigDecimal existingBalance = BigDecimal.ZERO;
+
+    @Column(name = "balance_fetched_at")
+    private Date balanceFetchedAt;
+
+    /** True once {@code misic-record-parking-billing} has confirmed (code 100 or duplicate 101). */
+    @Column(name = "billing_recorded", nullable = false)
+    private boolean billingRecorded = false;
+
+    @Column(name = "billing_recorded_at")
+    private Date billingRecordedAt;
+
+    /** Upstream classification code — {@code 100} / {@code 101} on success, error code otherwise. */
+    @Column(name = "billing_upstream_ref", length = 120)
+    private String billingUpstreamRef;
+
+    @Column(name = "billing_last_error", length = 1000)
+    private String billingLastError;
+
+    @Column(name = "billing_retry_count", nullable = false)
+    private int billingRetryCount = 0;
 }

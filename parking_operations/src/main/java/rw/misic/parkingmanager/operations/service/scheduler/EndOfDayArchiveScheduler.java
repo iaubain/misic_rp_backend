@@ -93,6 +93,10 @@ public class EndOfDayArchiveScheduler {
             arch.setParkingCharges(pl.getParkingCharges());
             arch.setParkingChargeId(pl.getParkingChargeId());
             arch.setStatus(pl.getStatus());
+            arch.setExistingBalance(pl.getExistingBalance());
+            arch.setBillingRecorded(pl.isBillingRecorded());
+            arch.setBillingUpstreamRef(pl.getBillingUpstreamRef());
+            arch.setBillingLastError(pl.getBillingLastError());
             logArchWriteRepo.save(arch);
             logWriteRepo.delete(pl);
             events.publishEvent(new ParkingLogArchivedEvent(pl.getId()));

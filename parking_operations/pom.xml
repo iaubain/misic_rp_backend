@@ -67,6 +67,14 @@
             <groupId>rw.misic</groupId>
             <artifactId>notification-util</artifactId>
         </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>integration-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>integrations</artifactId>
+        </dependency>
     </dependencies>
 
 </project>

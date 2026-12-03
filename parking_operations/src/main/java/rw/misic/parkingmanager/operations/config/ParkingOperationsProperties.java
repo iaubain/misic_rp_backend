@@ -14,6 +14,7 @@ public class ParkingOperationsProperties {
     private Inspection inspection = new Inspection();
     private Verification verification = new Verification();
     private Archive archive = new Archive();
+    private Billing billing = new Billing();
 
     @Getter
     @Setter
@@ -40,5 +41,18 @@ public class ParkingOperationsProperties {
         private int parkingLogAgeDays = 2;
         /** Closed inspections older than this are moved to the arch table. */
         private int inspectionAgeDays = 2;
+    }
+
+    @Getter
+    @Setter
+    public static class Billing {
+        /** Upstream KVCS parkingId tag used on {@code misic-record-parking-billing} payloads. */
+        private int parkingId = 128;
+        /** Fallback vehicle brand when the parking log doesn't carry one. */
+        private String fallbackBrandName = "unknown";
+        /** Minimum age before pre-archive retry picks up an un-recorded billing row. */
+        private int preArchiveRetryAfterMinutes = 10;
+        /** How many rows the pre-archive retry scheduler picks per firing. */
+        private int preArchiveRetryBatchSize = 50;
     }
 }
