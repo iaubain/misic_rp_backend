@@ -1,2 +1,7 @@
-parking_operations:
-  # Module-local defaults for park-in / park-out / history.
+parking-operations:
+  contact:
+    # Template bases. Final SMS lookup prepends the recipient's language:
+    #   <LANG>_<BASE>  →  e.g. "RW_CAR_IN_ACTION", "FR_CAR_OUT_ACTION"
+    # Override via env to point at a different template family (campaign variants, A/B, …).
+    park-in-template:  ${PARKING_CONTACT_PARK_IN_TEMPLATE:CAR_IN_ACTION}
+    park-out-template: ${PARKING_CONTACT_PARK_OUT_TEMPLATE:CAR_OUT_ACTION}
