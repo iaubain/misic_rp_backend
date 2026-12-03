@@ -36,11 +36,15 @@ public class ParkingIntegrationTemplatesSeeder {
 
     public static final String TPL_GET_DEBT        = "misic-get-vehicle-debt";
     public static final String TPL_RECORD_BILLING  = "misic-record-parking-billing";
+    public static final String TPL_GET_CONTACT     = "misic-get-vehicle-contact";
 
     public static final String URL_GET_DEBT =
             "http://197.243.18.7:20108/RequestsDispatcherV2/RequestsHandler";
     public static final String URL_RECORD_BILLING =
             "http://197.243.19.251:20108/KVCSParkingTicketsManager/TicketsManager/loadTicket";
+    /** Same dispatcher host as debt; the cmd header selects which handler runs on the other side. */
+    public static final String URL_GET_CONTACT =
+            "http://197.243.18.7:20108/RequestsDispatcherV2/RequestsHandler";
 
     private final IntegrationTemplateReadRepository templateReadRepo;
     private final IntegrationTemplateWriteRepository templateWriteRepo;
@@ -59,6 +63,7 @@ public class ParkingIntegrationTemplatesSeeder {
     public void seed() {
         seedGetDebt();
         seedRecordBilling();
+        seedGetContact();
     }
 
     /* -------------------- get vehicle debt -------------------- */
@@ -103,6 +108,43 @@ public class ParkingIntegrationTemplatesSeeder {
     /** Response is a plain-text number — no JSON path to apply. Consumers read rawBody. */
     private static Object debtResponseMapping() {
         return linked();
+    }
+
+    /* -------------------- get vehicle contact -------------------- */
+
+    private void seedGetContact() {
+        if (templateReadRepo.findByName(TPL_GET_CONTACT).isPresent()) return;
+        if (reviveIfSoftDeleted(TPL_GET_CONTACT, URL_GET_CONTACT, contactHeaders(),
+                "${plateNumber}", contactSuccess(), parkingRetry(), null,
+                null, 30_000L, "*/*")) return;
+
+        IntegrationTemplate t = new IntegrationTemplate();
+        t.setName(TPL_GET_CONTACT);
+        t.setMethod("POST");
+        t.setUrlTemplate(URL_GET_CONTACT);
+        t.setHeaders(UtilSerializer.toJsonNode(contactHeaders()));
+        t.setBodyContentType("*/*");
+        t.setBodyTemplate(UtilSerializer.toJsonNode("${plateNumber}"));
+        t.setTimeoutMs(30_000L);
+        t.setRetry(UtilSerializer.toJsonNode(parkingRetry()));
+        t.setSuccessCriteria(UtilSerializer.toJsonNode(contactSuccess()));
+        // Response is a JSON array of address objects — consumers read the raw body; no JSONPath mapping.
+        t.setEnabled(true);
+        templateWriteRepo.save(t);
+        log.info("seeded integration template {}", TPL_GET_CONTACT);
+    }
+
+    private static Object contactHeaders() {
+        return linked(
+                Map.entry("cmd", "012"),
+                Map.entry("Domain", "KvcsAccounts"),
+                Map.entry("Content-Type", "*/*")
+        );
+    }
+
+    /** 200 is enough — an empty array is still a legitimate "no contact known" answer. */
+    private static Object contactSuccess() {
+        return linked(Map.entry("expectedStatus", List.of(200)));
     }
 
     /* -------------------- record parking billing -------------------- */

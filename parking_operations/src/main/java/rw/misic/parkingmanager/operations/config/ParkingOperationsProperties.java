@@ -15,6 +15,7 @@ public class ParkingOperationsProperties {
     private Verification verification = new Verification();
     private Archive archive = new Archive();
     private Billing billing = new Billing();
+    private Contact contact = new Contact();
 
     @Getter
     @Setter
@@ -41,6 +42,26 @@ public class ParkingOperationsProperties {
         private int parkingLogAgeDays = 2;
         /** Closed inspections older than this are moved to the arch table. */
         private int inspectionAgeDays = 2;
+    }
+
+    /**
+     * Owner-contact notifications (SMS on park-in/out). Toggle either flag off from
+     * config when SMS cost becomes an issue — the integration call to refresh the
+     * local contact cache still runs regardless.
+     */
+    @Getter
+    @Setter
+    public static class Contact {
+        private boolean notifyOnParkIn = true;
+        private boolean notifyOnParkOut = true;
+        /** Base template name; final lookup appends {@code "_" + LANG} (e.g. {@code PARK_IN_SMS_RW}). */
+        private String parkInTemplate = "PARK_IN_SMS";
+        /** Base template name; final lookup appends {@code "_" + LANG} (e.g. {@code PARK_OUT_SMS_RW}). */
+        private String parkOutTemplate = "PARK_OUT_SMS";
+        /** Used when the contact row carries a null/blank {@code lang}. */
+        private String defaultLang = "rw";
+        /** Only addressType matching this (case-insensitive) is treated as SMS-eligible. */
+        private String msisdnAddressType = "msisdn";
     }
 
     @Getter
