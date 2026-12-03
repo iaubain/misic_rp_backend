@@ -52,7 +52,7 @@ public class ParkingOperationsProperties {
          * sessions created before deployment stamping). The normal path reads the agent's
          * zone id straight off the session.
          */
-        private int parkingId = 128;
+        private String parkingId = "128";
         /** Fallback vehicle brand when the parking log doesn't carry one. */
         private String fallbackBrandName = "unknown";
         /** Minimum age before pre-archive retry picks up an un-recorded billing row. */

@@ -92,21 +92,22 @@ public class ParkOutBillingBridge {
      * login). Fall back to the park-in session, then to the configured default when
      * neither carries one (legacy sessions created before deployment was persisted).
      */
-    private Integer resolveParkingId(ParkingLog pl) {
-        Integer fromOut = readZoneId(pl.getParkOutSession());
+    private String resolveParkingId(ParkingLog pl) {
+        String fromOut = readZoneId(pl.getParkOutSession());
         if (fromOut != null) return fromOut;
-        Integer fromIn = readZoneId(pl.getParkInSession());
+        String fromIn = readZoneId(pl.getParkInSession());
         if (fromIn != null) return fromIn;
         return props.getBilling().getParkingId();
     }
 
-    private static Integer readZoneId(UserSession session) {
+    private static String readZoneId(UserSession session) {
         if (session == null || session.getDeployment() == null) return null;
         JsonNode zone = session.getDeployment().path("zone");
         if (zone.isMissingNode() || zone.isNull()) return null;
         JsonNode id = zone.path("id");
-        if (id.isMissingNode() || id.isNull() || !id.canConvertToInt()) return null;
-        return id.asInt();
+        if (id.isMissingNode() || id.isNull()) return null;
+        String s = id.isTextual() ? id.asString() : id.toString();
+        return s.isBlank() ? null : s;
     }
 
     private static String fmt(Date d) {
