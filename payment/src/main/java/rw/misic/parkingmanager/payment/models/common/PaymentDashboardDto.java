@@ -7,15 +7,14 @@ import java.util.List;
 /**
  * Operator dashboard snapshot — today-only counts/sums plus per-method and per-status breakdowns.
  *
- * <p>For conductors (role 4) the service scopes everything to their own {@code userId}; for other
- * roles it covers the whole table.
+ * <p>For conductors (role 4) the service scopes everything to their own user; for other roles
+ * it covers the whole table. The "scoped vs system-wide" distinction is not echoed on the
+ * response — the client already knows its own role from the auth payload. This keeps user ids
+ * out of serialized output.
  *
- * @param scopedToUserId null for system-wide view (non-conductors); set to the current userId
- *                       for conductors so the client can show "my activity" framing.
- * @param windowStart    inclusive start of the window the stats cover (start of today, local).
+ * @param windowStart  inclusive start of the window the stats cover (start of today, local).
  */
 public record PaymentDashboardDto(
-        String        scopedToUserId,
         Date          windowStart,
         long          total,
         long          success,

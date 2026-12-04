@@ -20,6 +20,7 @@ import rw.misic.parkingmanager.operations.repository.read.parking_manager.Parkin
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.PlatePatternReadRepository;
 import rw.misic.parkingmanager.operations.repository.write.parking_manager.ParkingLogWriteRepository;
+import rw.misic.parkingmanager.operations.service.event.ChargeCalculatedEvent;
 import rw.misic.parkingmanager.operations.service.event.DuplicateActiveParkDetectedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkInInitiatedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkOutInitiatedEvent;
@@ -51,6 +52,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
     private final UserSessionLookupService sessionLookup;
     private final PlatePatternReadRepository patternRepo;
     private final ParkingDefaultsReadRepository defaultsRepo;
+    private final ChargeCalculator chargeCalculator;
     private final ApplicationEventPublisher events;
     private final ParkingOperationsProperties props;
 
@@ -61,6 +63,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
             UserSessionLookupService sessionLookup,
             PlatePatternReadRepository patternRepo,
             ParkingDefaultsReadRepository defaultsRepo,
+            ChargeCalculator chargeCalculator,
             ApplicationEventPublisher events,
             ParkingOperationsProperties props
     ) {
@@ -70,6 +73,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         this.sessionLookup = sessionLookup;
         this.patternRepo = patternRepo;
         this.defaultsRepo = defaultsRepo;
+        this.chargeCalculator = chargeCalculator;
         this.events = events;
         this.props = props;
     }
@@ -123,7 +127,10 @@ public class ParkingLogServiceImpl implements ParkingLogService {
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public ParkingLog parkOut(RequestBaseData ctx, String parkingLogId, String sessionId) {
         UserSession session = requireSession(sessionId);
-        ParkingLog pl = requireById(parkingLogId);
+        // Load via writeRepo so the entity is attached to the current write TX — the sync
+        // charge calculation below needs to initialize the lazy Tariff proxy.
+        ParkingLog pl = writeRepo.findById(parkingLogId).orElseThrow(() ->
+                rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException.of("ParkingLog", parkingLogId));
         if (pl.getStatus() == ParkingStatus.COMPLETED) {
             throw ApplicationException.conflict("PARKING_LOG_ALREADY_COMPLETED",
                     "parking log " + pl.getId() + " is already completed");
@@ -142,10 +149,24 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         pl.setParkOutTime(new Date());
         pl.setStatus(ParkingStatus.COMPLETED);
         pl.setUpdatedBy(session.getUserId());
+
+        // Compute charges inline so the response already carries parkUnitSpent / parkingCharges /
+        // parkingChargeId. The ChargeCalculationListener remains as a safety net for the recon
+        // + inspection-resolution code paths that re-fire ParkOutInitiatedEvent without re-entering
+        // this method — it short-circuits when parkingChargeId is already set.
+        chargeCalculator.applyIfMissing(pl);
+
         ParkingLog saved = writeRepo.save(pl);
+        // ParkOutInitiatedEvent kept for the recon safety net + any future listeners.
         events.publishEvent(new ParkOutInitiatedEvent(saved.getId()));
-        log.info("park-out[{}]: plate {} parked out at {}",
-                saved.getId(), saved.getVehicleNumberPlate(), saved.getParkOutTime());
+        // ChargeCalculatedEvent fires AFTER_COMMIT (billing bridge, owner SMS, contact refresh).
+        if (saved.getParkingCharges() != null) {
+            events.publishEvent(new ChargeCalculatedEvent(saved.getId(),
+                    saved.getParkUnitSpent() == null ? 0 : saved.getParkUnitSpent(),
+                    saved.getParkingCharges()));
+        }
+        log.info("park-out[{}]: plate {} parked out at {}, charges={}",
+                saved.getId(), saved.getVehicleNumberPlate(), saved.getParkOutTime(), saved.getParkingCharges());
         return saved;
     }
 

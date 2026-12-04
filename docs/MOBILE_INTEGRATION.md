@@ -187,7 +187,7 @@ none of them block the response.
 | field | required | notes |
 |---|:---:|---|
 | `vehicleNumberPlate` | ✓ | will be uppercased + space-stripped server-side |
-| `vehicleType` | — | **honoured only when the server is in `UI_PROVIDED` mode**. Under `BACKEND_PROVIDED` (future upstream lookup) the server ignores this field and resolves its own type. Omit to let the server fill in. |
+| `vehicleType` | — | **honoured only when the server is in `UI_PROVIDED` mode**. Under `BACKEND_PROVIDED` (future upstream lookup) the server ignores this field and resolves its own type. |
 | `countryCode` | — | ISO-2. Pass `RW` to apply plate-pattern validation; `OTHER` or omit → skip validation |
 
 **Note**: no `parkInSessionId` — the server resolves the session from the bearer token.
@@ -229,7 +229,7 @@ Close a parking log. Charges are calculated synchronously and already present in
 - The parking log id is in the path.
 - Session comes from the token.
 
-**Success — 200**
+**Success — 200** — returns the full parking log entity after charge calculation.
 
 ```json
 {
@@ -237,15 +237,27 @@ Close a parking log. Charges are calculated synchronously and already present in
   "data": {
     "id": "036afb52-5d44-4588-96a2-ea3435f7a8e8",
     "vehicleNumberPlate": "RAA071W",
+    "vehicleType": "class_2",
     "status": "COMPLETED",
     "parkInTime": "...",
     "parkOutTime": "...",
     "parkUnitSpent": 2,
     "parkingCharges": 400.00,
-    "parkingChargeId": "<ticket uuid>"
+    "parkingChargeId": "<ticket uuid>",
+    "existingBalance": 1960.00,
+    "billingRecorded": false,
+    "billingRetryCount": 0,
+    "nextInspectionDue": "...",
+    "parkInSession":  { "sessionId": "...", "deployment": { "zone": { "id": 128, "name": "..." } } },
+    "parkOutSession": { "sessionId": "...", "deployment": { "zone": { "id": 128, "name": "..." } } }
   }
 }
 ```
+
+Sensitive fields (`userId`, `createdBy`, `updatedBy`, `session.sessionTokens`,
+`session.sessionSecret`, `session.firebaseToken`) are **omitted from every entity response** —
+the backend uses them internally but the mobile should never see them. If you need the current
+user's id, decode it from the JWT's `sub` claim.
 
 **Errors**
 
@@ -417,13 +429,14 @@ Same shape, but server injects `createdDate < start-of-today`.
 
 ### 3.5 `GET /api/v1/payment/dashboard` 🔒
 
-Today's at-a-glance counters + breakdowns. Role 4: scoped to self.
+Today's at-a-glance counters + breakdowns. Role 4 is auto-scoped to the caller server-side;
+the response doesn't echo the scope target (the mobile already knows its own role from the
+auth payload, and user ids are kept out of response bodies).
 
 ```json
 {
   "success": true,
   "data": {
-    "scopedToUserId": "551",
     "windowStart": "2026-12-04T00:00:00.000Z",
     "total": 7, "success": 4, "pending": 2, "failed": 1,
     "totalAmount": 1700.0, "successAmount": 1000.0,
@@ -500,7 +513,6 @@ window: **start of yesterday → end of today** (upstream is date-paginated in 2
       "destChargeId": "156001",
       "id": "120261203195913843555",
       "initiatedBy": "0785534672",
-      "initiatedByUserId": "551",
       "numberPlate": "RAK433N",
       "paidBy": "250785534672",
       "paymentRef": "11af0bd0-2521-4261-85e8-5513155b94d9",
@@ -511,6 +523,8 @@ window: **start of yesterday → end of today** (upstream is date-paginated in 2
   ]
 }
 ```
+
+`initiatedByUserId` from upstream is stripped server-side to keep user ids out of response bodies.
 
 **Channel classification (same logic the legacy app uses)**:
 

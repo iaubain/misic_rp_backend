@@ -1,5 +1,6 @@
 package rw.misic.parkingmanager.notification.models.database.parking_manager;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -50,6 +51,7 @@ public class NotificationMessageLog extends BaseEntity {
     private String destination;
 
     @Column(name = "user_id", length = 120)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String userId;
 
     @Column(name = "subject", length = 500)

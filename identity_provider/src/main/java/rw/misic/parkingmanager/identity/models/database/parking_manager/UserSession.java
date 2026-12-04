@@ -32,6 +32,7 @@ import java.util.Date;
 public class UserSession extends BaseEntity {
 
     @Column(name = "user_id", nullable = false, length = 120)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String userId;
 
     @Column(name = "username", length = 150)
@@ -42,6 +43,7 @@ public class UserSession extends BaseEntity {
      * Not exposed by the API; used by {@code UtilJwt.verify} when validating access tokens.
      */
     @Column(name = "session_secret", length = 255)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String sessionSecret;
 
     @JdbcTypeCode(SqlTypes.JSON)
@@ -65,8 +67,15 @@ public class UserSession extends BaseEntity {
     @Column(name = "is_active", nullable = false)
     private boolean active;
 
+    /**
+     * JWT + refresh-token envelope. Write-only on the API surface — only the dedicated
+     * {@code /authenticate} / {@code /refresh} controllers return the shape the mobile needs.
+     * Entities that transitively reference a UserSession (parking logs, inspections, …)
+     * must not leak access tokens through their default JSON serialization.
+     */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "session_tokens")
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private JsonNode sessionTokens;
 
     @JdbcTypeCode(SqlTypes.JSON)

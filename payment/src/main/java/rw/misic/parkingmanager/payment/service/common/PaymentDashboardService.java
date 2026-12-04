@@ -66,7 +66,7 @@ public class PaymentDashboardService {
                     row[2] == null ? BigDecimal.ZERO : (BigDecimal) row[2]));
         }
 
-        return new PaymentDashboardDto(scopeUserId, from, total, success, pending, failed,
+        return new PaymentDashboardDto(from, total, success, pending, failed,
                 totalAmt == null ? BigDecimal.ZERO : totalAmt,
                 successAmt == null ? BigDecimal.ZERO : successAmt,
                 byMethod, byStatus);

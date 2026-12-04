@@ -84,7 +84,28 @@ Soft deletes are the default. CRUD controllers stamp `deletedAt` instead of DELE
 Seeders have a "revive if soft-deleted" fallback (native UPDATE to clear `deleted_at`)
 because loading a soft-deleted row through JPA returns null (the SQLRestriction filter hides it).
 
-### 2.3 JSON columns
+### 2.3 Sensitive-field hiding on API responses
+
+Every entity eventually serialises through Jackson. Some fields the backend genuinely needs
+(user ids for scoping, JWT bodies for auth, service-account secrets for FCM) must **never**
+leak to clients. We use `@JsonProperty(access = JsonProperty.Access.WRITE_ONLY)` at the
+entity level so the field accepts input on POST/PATCH bodies but Jackson omits it when
+serialising. Currently write-only:
+
+- `BaseEntityField.createdBy` / `updatedBy` — every entity inherits the hiding
+- `PaymentTransaction.userId`
+- `NotificationMessageLog.userId`
+- `UserSession.userId` / `sessionSecret` / `sessionTokens` / `firebaseToken`
+
+`UserSession.sessionTokens` is particularly important: the field holds the JWT and refresh
+token for the session; if it leaked through a transitively-serialised `ParkingLog.parkInSession`
+relation, any caller could silently harvest another user's access token.
+
+The authentication endpoint returns tokens through a dedicated `SessionBlock` DTO instead —
+that's the single place tokens are in a response. If you add a new user-id field or new
+credential-bearing JSON column on any entity, annotate it `WRITE_ONLY` before shipping.
+
+### 2.4 JSON columns
 
 MariaDB `JSON` is a `LONGTEXT` alias — there's no native JSON type. Hibernate 7's
 `@JdbcTypeCode(SqlTypes.JSON)` handles the round-trip transparently. Specifics:
@@ -93,7 +114,7 @@ MariaDB `JSON` is a `LONGTEXT` alias — there's no native JSON type. Hibernate 
 - Two `VARCHAR(8000)` columns in one row **overflow the 65535-byte row limit**. Use `@Column(columnDefinition = "TEXT")` for large JSON / text columns (we do this on `integration_call_logs.request_body`, `payment_transactions.raw_request`, etc.).
 - `JSON_VALUE(col, '$.path')` + `JSON_EXTRACT` work the same as MySQL 8 — no changes needed.
 
-### 2.4 Tables (complete inventory)
+### 2.5 Tables (complete inventory)
 
 Table counts are the real database tables, not entity names:
 
@@ -448,19 +469,23 @@ AFTER_COMMIT:
 ```
 PATCH /parking/{parkingLogId}/park-out   // no body; session from bearer token
   → validate role-4 ownership (only park-out logs you parked-in)
-  → stamp parkOutTime, status=COMPLETED
-  → publish ParkOutInitiatedEvent
+  → load parking log via writeRepo (so lazy Tariff can init in this TX)
+  → stamp parkOutTime, status=COMPLETED, updatedBy
+  → chargeCalculator.applyIfMissing(pl)  // SYNCHRONOUS — stamps parkUnitSpent, parkingCharges, parkingChargeId
+  → save, publish ParkOutInitiatedEvent + ChargeCalculatedEvent, return enriched entity
 
-AFTER_COMMIT:
-  → ChargeCalculationListener
-     → compute units (hours, rounded up) and charges (fixed or ranged per Tariff)
-     → write parking_charges + generate parkingChargeId (UUID)
-     → publish ChargeCalculatedEvent
-  → (on ChargeCalculated)
-     → ParkOutBillingBridge           → invokeAsync misic-record-parking-billing
-     → VehicleContactFetchBridge      → refresh owner contact
-     → VehicleOwnerNotifyBridge       → SMS park-out receipt
+AFTER_COMMIT (downstream fan-out):
+  → ChargeCalculationListener        → SAFETY NET for recon + inspection-resolution paths;
+                                        short-circuits when parkingChargeId already set
+  → ParkOutBillingBridge             → invokeAsync misic-record-parking-billing
+  → VehicleContactFetchBridge        → refresh owner contact
+  → VehicleOwnerNotifyBridge         → SMS park-out receipt
 ```
+
+The response carries the fully enriched entity (parkUnitSpent / parkingCharges /
+parkingChargeId already present). The `ChargeCalculator` component holds the shared
+compute logic — `applyIfMissing` is idempotent so re-entry from the recon scheduler or
+the inspection-resolution path is safe.
 
 ### 7.3 Inspection flow
 

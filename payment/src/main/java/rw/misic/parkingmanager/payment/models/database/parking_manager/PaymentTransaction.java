@@ -1,5 +1,6 @@
 package rw.misic.parkingmanager.payment.models.database.parking_manager;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -54,6 +55,7 @@ public class PaymentTransaction extends BaseEntity {
     private String destinationRef;
 
     @Column(name = "user_id", length = 120)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String userId;
 
     @Enumerated(EnumType.STRING)
