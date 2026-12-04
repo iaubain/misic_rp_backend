@@ -332,6 +332,7 @@ round-robin pool.
 - Placeholders: `${fieldName}` in subject, body, and metadata-tree string values.
 - SMS templates use language-prefixed naming: `RW_CAR_IN_ACTION`, `FR_CAR_OUT_ACTION`. The `VehicleOwnerNotifyBridge` resolves `<LANG>_<BASE>` from the owner contact row and config-driven base name.
 - FCM metadata shape: `{priority: HIGH|NORMAL, ttl: "86400s", data: { key: "${placeholder}" }}` — `data` map lands on the Android `data` payload for deep linking.
+- **`data.type` discriminator**: every FCM template carries `data.type` ∈ `{INSPECTION_CALL, PARK_IN_CONFIRMATION, PARK_OUT_COMPLETED, SESSION_LOGGED_OUT}` so the mobile router switches on it directly rather than parsing the title. `NotificationTemplateSeeder.backfillFcmDataType` back-fills older DB rows on boot via `JSON_SET(metadata, '$.data.type', ?)` — idempotent, only touches rows missing the key.
 
 ---
 
@@ -359,15 +360,17 @@ Implementation:
 ### 6.3 Lifecycle
 
 ```
-POST /payment/transaction
+POST /payment/transaction   // body = { methodName, form } — no `mode` field
   → PaymentInitiator.initiate
      → require valid session (from X-Device-Id-pinned JWT)
      → validate form against form_config (visible FORM fields only)
      → pre-generate txnId
      → resolve context (FORM + TOKEN from session + STATIC + AUTO + FORM_OR_AUTO)
-     → INSERT PaymentTransaction (status=PENDING, raw_request=null yet)
-     → CASH (no integration template) → status=SUCCESS, return
-     → integration.invokeSync / invokeAsync(method.integrationTemplate, context, txnId)
+     → INSERT PaymentTransaction (id = pre-generated txnId, status=PENDING)
+     → method.integrationTemplate == null → status=SUCCESS, return (internal-only methods)
+     → dispatch = method.kind == CASH ? SYNC : ASYNC
+         SYNC   → integration.invokeSync → applyResult inline, return terminal state
+         ASYNC  → integration.invokeAsync, return status=PENDING
   → applyResult(txn, integrationCallResult, method)
      → updates raw_request, raw_response, mapped_response
      → if statusHint == "301" → PENDING_UPSTREAM, schedule next_check_status_at
@@ -412,7 +415,7 @@ Two templates hit `/payments/paymentTransactions`:
 
 ### 6.7 Balance + charge list (field worker tooling)
 
-- `GET /payment/checkBalance?type=vehicle&account={plate}` — sync; calls `misic-get-vehicle-debt`; returns absolute debt (positive even when upstream reports negative).
+- `GET /payment/checkBalance?type=vehicle&account={plate}` — sync; calls `misic-get-vehicle-debt`; returns `{type, account, balance, checkedAt}` (absolute debt, sign-normalised). Type is an enum so new kinds (bank, wallet, aggregator) plug in on the service side without reshaping the API.
 - `GET /payment/chargeTransactions` — pass-through to `misic-payment-recon`. Default date window: yesterday 00:00 → today 23:59:59. Role-4 forced to self. Mobile uses this for the "confirmed from ledger" view that complements our local-view dashboard.
 
 ---
@@ -422,9 +425,11 @@ Two templates hit `/payments/paymentTransactions`:
 ### 7.1 Park-in flow
 
 ```
-POST /parking/park-in
+POST /parking/park-in   // body = { vehicleNumberPlate, vehicleType?, countryCode? }
+                       //   — NO parkInSessionId; session resolved from bearer token's sid
   → validate plate against PlatePattern for countryCode
   → resolve vehicleType: request.vehicleType ?: parking_defaults.defaultVehicleTypeName
+    (future: BACKEND_PROVIDED mode ignores request.vehicleType in favour of an upstream lookup)
   → ONGOING existing? → status=VERIFICATION_REQUIRED; emit DuplicateActiveParkDetectedEvent
   → else → status=ONGOING, stamp next_inspection_due (+30 min configurable)
   → INSERT parking_logs, stamp createdBy = session.userId
@@ -441,7 +446,7 @@ AFTER_COMMIT:
 ### 7.2 Park-out flow
 
 ```
-POST /parking/park-out
+PATCH /parking/{parkingLogId}/park-out   // no body; session from bearer token
   → validate role-4 ownership (only park-out logs you parked-in)
   → stamp parkOutTime, status=COMPLETED
   → publish ParkOutInitiatedEvent
@@ -461,9 +466,9 @@ AFTER_COMMIT:
 
 - `InspectionDueScheduler` runs every 30 s; picks ONGOING parking_logs with `next_inspection_due <= now`.
 - For each: INSERT `parking_inspection_calls` with `inspection_due = now + 5 min`, publish `InspectionCreatedEvent`.
-- `InspectionNotificationBridge` sends FCM push (`INSPECTION_CALL` template).
-- User responds via `POST /inspection/{id}/still-in-parking` OR `/out-of-parking`; or
-- `InspectionTimeoutScheduler` catches rows past their `inspection_due` with no response → `TIMED_OUT` → `InspectionTimeoutListener` treats it as "out of parking" and auto-closes the log.
+- `InspectionNotificationBridge` sends FCM push (`INSPECTION_CALL` template) carrying `data.type=INSPECTION_CALL` + `event_id` + `parking_log_id` + `vehicle_plate`.
+- User responds via one unified endpoint: `PATCH /api/v1/parkingManager/inspection?id={inspectionId}&isInParking=true|false` (no body). The controller routes to `stillInParking` (true) or `outOfParking` (false).
+- Or `InspectionTimeoutScheduler` catches rows past their `inspection_due` with no response → `TIMED_OUT` → `InspectionTimeoutListener` treats it as "out of parking" and auto-closes the log.
 
 ### 7.4 Duplicate-park verification
 
@@ -645,11 +650,27 @@ Several seeders run `ALTER TABLE` / `UPDATE` on startup to keep older DBs in syn
 code. All idempotent. Current migrations:
 
 - `NotificationIntegrationTemplatesSeeder.widenKindEnumForSms` — `ALTER TABLE ... MODIFY COLUMN kind enum(...,'SMS')`
+- `NotificationTemplateSeeder.backfillFcmDataType` — `JSON_SET(metadata, '$.data.type', ?)` on the four FCM templates (INSPECTION_CALL / PARK_IN_CONFIRMATION / PARK_OUT_COMPLETED / SESSION_LOGGED_OUT) for older rows that lack the discriminator
 - `ParkingIntegrationTemplatesSeeder.migrateWildcardContentType` — `UPDATE integration_templates SET body_content_type='text/plain' WHERE ... = '*/*'`
 - `PaymentDefaultsSeeder.refreshManualPaymentContract` — rewrites success/response/error mappings on `misic-manual-payment`
 - `PaymentDefaultsSeeder.refreshCashFormConfig` / `refreshMomoFormConfigs` — rewrites `form_config` to post-correlation-refactor shape
 - `PaymentDefaultsSeeder.refreshMomoCheckStatusWiring` — attaches `misic-payment-check-status` + check-status config to MOMO methods
 - `ParkingDefaultsSeeder.backfillIconIfMissing` — adds `config.icon` to vehicle_types that predate the SVG seeding
+
+### 10.5 Boot-time seed sources
+
+Idempotent on name / country-code; revive-soft-deleted when present.
+
+- `ParkingDefaultsSeeder` — 9 vehicle types + 9 tariffs + singleton `parking_defaults` row
+- `PlatePatternDefaultsSeeder` — country plate-pattern catalog (`RW` + `OTHER` sentinel). Rwanda ships with 6 regex formats (RAA000X, RA[A-Z]{2}\d{3,4}, GR, UN, CD, IT); `OTHER` has empty patterns and acts as a pass-through sentinel the mobile sends when a foreign plate should skip server-side validation.
+- `PaymentDefaultsSeeder` — 4 integration templates (`misic-manual-payment`, `misic-momo-initiate-payment`, `misic-payment-recon`, `misic-payment-check-status`) + 3 payment methods (`CASH_FIELD`, `MOMO_MTN`, `MOMO_AIRTEL`)
+- `ParkingIntegrationTemplatesSeeder` — `misic-get-vehicle-debt`, `misic-record-parking-billing`, `misic-get-vehicle-contact`
+- `NotificationIntegrationTemplatesSeeder` — `misic-send-sms` template + `misic-sms-primary` provider row
+- `NotificationTemplateSeeder` — 10 notification templates (4 FCM, 6 SMS variants for CAR_IN/OUT)
+
+### 10.6 Framework-level public endpoints (no auth)
+
+- `GET /api/v1/utilities/filterOperators` — static catalog from `FilterOperatorInfo.catalog()`. Returns `{name, label, valueShape, fieldShape}` per operator so the mobile filter-builder renders the right-hand-side input (NONE / SCALAR / LIST / PAIR) and validates the left-hand-side field shape (PLAIN dotted path vs `column.json.dot.path` for JSON_* operators). Lives in the application module (webmvc), not utilities (which has no web dep).
 
 ---
 
