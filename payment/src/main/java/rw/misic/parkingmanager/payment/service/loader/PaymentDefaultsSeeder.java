@@ -35,8 +35,13 @@ public class PaymentDefaultsSeeder {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentDefaultsSeeder.class);
 
-    public static final String TPL_MANUAL = "misic-manual-payment";
-    public static final String TPL_MOMO   = "misic-momo-initiate-payment";
+    public static final String TPL_MANUAL       = "misic-manual-payment";
+    public static final String TPL_MOMO         = "misic-momo-initiate-payment";
+    public static final String TPL_RECON        = "misic-payment-recon";
+    public static final String TPL_CHECK_STATUS = "misic-payment-check-status";
+
+    private static final String URL_PAYMENT_TRANSACTIONS =
+            "http://misichost1.galaxygroup.biz/KVCSPaymentsManagerV3/payments/paymentTransactions";
 
     public static final String METHOD_CASH   = "CASH_FIELD";
     public static final String METHOD_MTN    = "MOMO_MTN";
@@ -96,11 +101,124 @@ public class PaymentDefaultsSeeder {
     public void seed() {
         seedTemplateManual();
         seedTemplateMomo();
+        seedTemplateRecon();
+        seedTemplateCheckStatus();
         refreshManualPaymentContract();
         seedMethodCash();
         seedMethodMtn();
         seedMethodAirtel();
         refreshCashFormConfig();
+    }
+
+    /* --------- recon + check-status templates (both hit /payments/paymentTransactions) --------- */
+
+    /**
+     * Reconciliation feed: returns every confirmed payment for a user in a date window —
+     * CASH + MoMo in a single list. The future {@code PaymentReconciliationScheduler} will
+     * use this to cross-check our PENDING_UPSTREAM rows against upstream ground truth and
+     * flip stragglers to SUCCESS when they appear here.
+     */
+    private void seedTemplateRecon() {
+        if (templateReadRepo.findByName(TPL_RECON).isPresent()) return;
+        if (reviveTemplateIfSoftDeleted(TPL_RECON, URL_PAYMENT_TRANSACTIONS,
+                reconHeaders(), reconBody(), reconSuccess(), reconRetry(), null, null, 30_000L)) return;
+
+        IntegrationTemplate t = new IntegrationTemplate();
+        t.setName(TPL_RECON);
+        t.setMethod("POST");
+        t.setUrlTemplate(URL_PAYMENT_TRANSACTIONS);
+        t.setHeaders(UtilSerializer.toJsonNode(reconHeaders()));
+        t.setBodyContentType("application/json");
+        t.setBodyTemplate(UtilSerializer.toJsonNode(reconBody()));
+        t.setTimeoutMs(30_000L);
+        t.setRetry(UtilSerializer.toJsonNode(reconRetry()));
+        t.setSuccessCriteria(UtilSerializer.toJsonNode(reconSuccess()));
+        t.setEnabled(true);
+        templateWriteRepo.save(t);
+        log.info("seeded integration template {}", TPL_RECON);
+    }
+
+    private static Object reconHeaders() {
+        return linked(Map.entry("Content-Type", "application/json"));
+    }
+
+    private static Object reconBody() {
+        return linked(
+                Map.entry("startDateTime",   "${startDateTime}"),
+                Map.entry("endDateTime",     "${endDateTime}"),
+                Map.entry("createdByUserId", "${createdByUserId}")
+        );
+    }
+
+    /** HTTP 200 is enough — an empty list is a legitimate "no payments in this window" answer. */
+    private static Object reconSuccess() {
+        return linked(Map.entry("expectedStatus", List.of(200)));
+    }
+
+    private static Object reconRetry() {
+        return linked(
+                Map.entry("maxAttempts", 3),
+                Map.entry("initialBackoffMs", 1_000),
+                Map.entry("backoffMultiplier", 2.0),
+                Map.entry("maxBackoffMs", 10_000),
+                Map.entry("retryableStatusCodes", List.of(500, 502, 503, 504, 408, 429)),
+                Map.entry("retryOnIoError", true)
+        );
+    }
+
+    /**
+     * Per-transaction check-status: same endpoint, filtered by our {@code paymentRef}. Seeded
+     * disabled by default — enable + attach to {@code MOMO_MTN}/{@code MOMO_AIRTEL} via
+     * {@code PaymentMethod.checkStatusTemplate} once upstream confirms they honour our paymentRef
+     * across all channels. Body carries the same date window as recon so callers can scope
+     * the search within today / the last N hours.
+     */
+    private void seedTemplateCheckStatus() {
+        if (templateReadRepo.findByName(TPL_CHECK_STATUS).isPresent()) return;
+        if (reviveTemplateIfSoftDeletedDisabled(TPL_CHECK_STATUS, URL_PAYMENT_TRANSACTIONS,
+                reconHeaders(), checkStatusBody(), reconSuccess(), reconRetry(), null, null, 30_000L)) return;
+
+        IntegrationTemplate t = new IntegrationTemplate();
+        t.setName(TPL_CHECK_STATUS);
+        t.setMethod("POST");
+        t.setUrlTemplate(URL_PAYMENT_TRANSACTIONS);
+        t.setHeaders(UtilSerializer.toJsonNode(reconHeaders()));
+        t.setBodyContentType("application/json");
+        t.setBodyTemplate(UtilSerializer.toJsonNode(checkStatusBody()));
+        t.setTimeoutMs(30_000L);
+        t.setRetry(UtilSerializer.toJsonNode(reconRetry()));
+        t.setSuccessCriteria(UtilSerializer.toJsonNode(reconSuccess()));
+        t.setEnabled(false); // activated when the per-txn check-status flow is wired
+        templateWriteRepo.save(t);
+        log.info("seeded integration template {} (disabled)", TPL_CHECK_STATUS);
+    }
+
+    private static Object checkStatusBody() {
+        return linked(
+                Map.entry("startDateTime", "${startDateTime}"),
+                Map.entry("endDateTime",   "${endDateTime}"),
+                Map.entry("paymentRef",    "${paymentRef}")
+        );
+    }
+
+    /** Variant of {@link #reviveTemplateIfSoftDeleted} that restores the row as disabled. */
+    private boolean reviveTemplateIfSoftDeletedDisabled(String name, String url, Object headers, Object body,
+                                                        Object success, Object retry, Object responseMap,
+                                                        Object errMap, long timeoutMs) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM integration_templates WHERE name = ? AND deleted_at IS NOT NULL",
+                Integer.class, name);
+        if (count == null || count == 0) return false;
+        jdbc.update("UPDATE integration_templates SET deleted_at = NULL, enabled = FALSE, " +
+                        "url_template = ?, headers = ?, body_template = ?, success_criteria = ?, retry = ?, " +
+                        "response_mapping = ?, error_mapping = ?, timeout_ms = ?, updated_date = NOW() WHERE name = ?",
+                url, UtilSerializer.toJsonString(headers), UtilSerializer.toJsonString(body),
+                UtilSerializer.toJsonString(success), UtilSerializer.toJsonString(retry),
+                responseMap == null ? null : UtilSerializer.toJsonString(responseMap),
+                errMap == null ? null : UtilSerializer.toJsonString(errMap),
+                timeoutMs, name);
+        log.info("revived soft-deleted integration template {} (left disabled)", name);
+        return true;
     }
 
     /**
