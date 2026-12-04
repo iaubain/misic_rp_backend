@@ -442,9 +442,17 @@ Two templates hit `/payments/paymentTransactions`:
 ### 6.8 Payment-cap enforcement (prepayment flag)
 
 `PaymentProperties.prepaymentEnabled` (env: `PAYMENT_PREPAYMENT_ENABLED`, default `false`)
-guards against over-payment. When `true` the guard is skipped — any positive amount is
-accepted. When `false` (production default), `PaymentInitiator.enforcePaymentCap` runs
-after context resolution and before persisting the transaction:
+guards against over-payment. `PaymentInitiator.enforcePaymentCap` runs after context
+resolution and before persisting the transaction, in two phases:
+
+**Phase 1 — basic sanity (always runs, regardless of the flag).**
+`amount` must be a positive number; `null`, zero, or negative input rejects with
+`PAYMENT_AMOUNT_INVALID`. This is a schema invariant, not a cap decision, so flipping
+`prepayment-enabled=true` does **not** open a backdoor for zero / negative payments.
+
+**Phase 2 — cap check (only when the flag is `false`).**
+When `prepaymentEnabled=true` the method returns early after Phase 1 and any positive
+amount is accepted. When `false` (production default):
 
 - **Parking-log flow** (form carries `parkingLogId`): loads the `ParkingLog`, reads its
   computed `payableAmount` getter (`max(0, parkingCharges - existingBalance)`), rejects
@@ -456,11 +464,21 @@ after context resolution and before persisting the transaction:
 
 Upstream debt lookup failures are pessimistic — the guard refuses with
 `PAYMENT_DUES_UNAVAILABLE` rather than fall back to permissive. The caller retries when
-upstream recovers. Zero-amount submissions are rejected up-front with `PAYMENT_AMOUNT_INVALID`.
+upstream recovers.
 
 The `payableAmount` field itself is a `@Transient` computed getter on `ParkingLog` (not
 persisted; recomputed on each serialisation). The sign-preserving change on
 `existingBalance` + this getter are the two moving parts that make the whole scheme work.
+
+**Verification matrix** (live-tested against the real upstream):
+
+| Scenario | flag `false` | flag `true` |
+|---|---|---|
+| Casual over-dues amount | `PAYMENT_OVERPAYMENT_NOT_ALLOWED` | success (reaches upstream) |
+| Parking-log over-`payableAmount` | `PAYMENT_OVERPAYMENT_NOT_ALLOWED` | success |
+| Casual with positive balance (credit) | `PAYMENT_OVERPAYMENT_NOT_ALLOWED` | success |
+| `amount = 0` | `PAYMENT_AMOUNT_INVALID` | `PAYMENT_AMOUNT_INVALID` |
+| Upstream dues service down | `PAYMENT_DUES_UNAVAILABLE` | success (guard skipped entirely) |
 
 ---
 
