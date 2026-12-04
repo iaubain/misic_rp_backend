@@ -17,6 +17,7 @@ import rw.misic.parkingmanager.payment.repository.read.parking_manager.PaymentMe
 import rw.misic.parkingmanager.payment.repository.write.parking_manager.PaymentTransactionWriteRepository;
 import rw.misic.parkingmanager.payment.service.resolver.ContextResolver;
 import rw.misic.parkingmanager.payment.service.resolver.FormConfigValidator;
+import rw.misic.parkingmanager.utilities.UtilIdGenerator;
 import rw.misic.parkingmanager.utilities.UtilSerializer;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import tools.jackson.databind.JsonNode;
@@ -84,12 +85,16 @@ public class PaymentInitiator {
 
         validator.validate(method.getFormConfig(), request.form());
 
-        Map<String, Object> context = resolver.resolve(method.getFormConfig(), request.form(), session);
+        // Pre-generate the transaction id so the resolver can surface it as TXN_ID / FORM_OR_AUTO
+        // fallback in the same call that sends to upstream. The row saved below pins this id.
+        String txnId = UtilIdGenerator.generateUUID();
+        Map<String, Object> context = resolver.resolve(method.getFormConfig(), request.form(), session, txnId);
 
         BigDecimal amount = getAmount(context);
         String destinationRef = pickDestination(context);
 
         PaymentTransaction txn = new PaymentTransaction();
+        txn.setId(txnId);
         txn.setMethodName(method.getName());
         txn.setKind(method.getKind());
         txn.setAmount(amount);

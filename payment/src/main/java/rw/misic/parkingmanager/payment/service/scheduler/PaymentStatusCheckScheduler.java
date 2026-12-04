@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import rw.misic.parkingmanager.integration_util.IntegrationCallResult;
 import rw.misic.parkingmanager.integration_util.IntegrationUtil;
+import rw.misic.parkingmanager.integrations.repository.read.parking_manager.IntegrationTemplateReadRepository;
 import rw.misic.parkingmanager.payment.config.PaymentProperties;
 import rw.misic.parkingmanager.payment.models.common.PaymentStatus;
 import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentMethod;
@@ -23,6 +24,9 @@ import rw.misic.parkingmanager.utilities.UtilSerializer;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,6 +50,7 @@ public class PaymentStatusCheckScheduler {
     private final PaymentTransactionReadRepository readRepo;
     private final PaymentTransactionWriteRepository writeRepo;
     private final PaymentMethodReadRepository methodRepo;
+    private final IntegrationTemplateReadRepository templateRepo;
     private final IntegrationUtil integration;
     private final PaymentInitiator initiator;
     private final PaymentResultPublisher publisher;
@@ -54,6 +59,7 @@ public class PaymentStatusCheckScheduler {
     public PaymentStatusCheckScheduler(PaymentTransactionReadRepository readRepo,
                                        PaymentTransactionWriteRepository writeRepo,
                                        PaymentMethodReadRepository methodRepo,
+                                       IntegrationTemplateReadRepository templateRepo,
                                        IntegrationUtil integration,
                                        PaymentInitiator initiator,
                                        PaymentResultPublisher publisher,
@@ -61,6 +67,7 @@ public class PaymentStatusCheckScheduler {
         this.readRepo = readRepo;
         this.writeRepo = writeRepo;
         this.methodRepo = methodRepo;
+        this.templateRepo = templateRepo;
         this.integration = integration;
         this.initiator = initiator;
         this.publisher = publisher;
@@ -95,6 +102,17 @@ public class PaymentStatusCheckScheduler {
             // Method has no check-status support (or was deleted). Clear the schedule.
             txn.setNextCheckStatusAt(null);
             writeRepo.save(txn);
+            return;
+        }
+
+        // Template wired but intentionally disabled (e.g. waiting for upstream green light).
+        // Leave nextCheckStatusAt as-is so the row is picked up again when operators flip it on.
+        // No retry-count bump, no flip to FAILED — stay quiet.
+        boolean templateEnabled = templateRepo.findByName(method.getCheckStatusTemplate())
+                .map(t -> Boolean.TRUE.equals(t.isEnabled())).orElse(false);
+        if (!templateEnabled) {
+            log.debug("check-status template '{}' is disabled — skipping payment {}",
+                    method.getCheckStatusTemplate(), txn.getId());
             return;
         }
 
@@ -133,6 +151,9 @@ public class PaymentStatusCheckScheduler {
         }
     }
 
+    private static final DateTimeFormatter UPSTREAM_DATETIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
     private static Map<String, Object> buildContext(PaymentTransaction txn) {
         Map<String, Object> ctx = new LinkedHashMap<>();
         if (txn.getRequestContext() != null) {
@@ -140,9 +161,17 @@ public class PaymentStatusCheckScheduler {
                     new TypeReference<>() {});
             if (original != null) ctx.putAll(original);
         }
-        // Always expose txn.id + upstreamRef so the check-status template can reference either.
-        ctx.put("paymentRef", txn.getId());
+        // Honour the paymentRef we actually sent upstream (parkingLogId for parking-driven,
+        // txn.id for ad-hoc). Only fall back to txn.id when the request context didn't carry one.
+        if (!ctx.containsKey("paymentRef") || ctx.get("paymentRef") == null) {
+            ctx.put("paymentRef", txn.getId());
+        }
         if (txn.getUpstreamRef() != null) ctx.put("upstreamRef", txn.getUpstreamRef());
+        // Upstream /payments/paymentTransactions is date-paginated; scope to the last two days
+        // (start of yesterday → end of today) so late confirmations still fall inside the window.
+        LocalDate today = LocalDate.now(ZoneId.systemDefault());
+        ctx.put("startDateTime", today.minusDays(1).atStartOfDay().format(UPSTREAM_DATETIME));
+        ctx.put("endDateTime",   today.atTime(23, 59, 59).format(UPSTREAM_DATETIME));
         return ctx;
     }
 

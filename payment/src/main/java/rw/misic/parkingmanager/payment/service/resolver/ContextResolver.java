@@ -36,7 +36,13 @@ import java.util.UUID;
 @Component
 public class ContextResolver {
 
+    /** Back-compat for callers that don't yet pre-generate the txn id. Prefer the 4-arg form. */
     public Map<String, Object> resolve(JsonNode formConfigNode, Map<String, Object> submittedForm, SessionLite session) {
+        return resolve(formConfigNode, submittedForm, session, null);
+    }
+
+    public Map<String, Object> resolve(JsonNode formConfigNode, Map<String, Object> submittedForm,
+                                       SessionLite session, String txnId) {
         Map<String, Object> ctx = new LinkedHashMap<>();
         if (formConfigNode == null || !formConfigNode.isArray()) return ctx;
         List<FormField> fields = UtilSerializer.fromJsonNode(formConfigNode,
@@ -49,7 +55,16 @@ public class ContextResolver {
                 case FORM   -> submittedForm == null ? null : submittedForm.get(f.fieldName());
                 case TOKEN  -> resolveToken(f.value().path(), session);
                 case STATIC -> f.value().value();
-                case AUTO   -> generate(f.value().generator());
+                case AUTO   -> generate(f.value().generator(), txnId);
+                case FORM_OR_AUTO -> {
+                    // Prefer the submitted form field named by {@code path}; if absent/blank,
+                    // fall back to the declared generator.
+                    Object formValue = submittedForm == null || f.value().path() == null
+                            ? null
+                            : submittedForm.get(f.value().path());
+                    if (formValue != null && !String.valueOf(formValue).isBlank()) yield formValue;
+                    yield generate(f.value().generator(), txnId);
+                }
             };
             ctx.put(f.fieldName(), resolved);
         }
@@ -74,13 +89,16 @@ public class ContextResolver {
     private static final DateTimeFormatter UPSTREAM_DATETIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private static Object generate(AutoGenerator g) {
+    private static Object generate(AutoGenerator g, String txnId) {
         if (g == null) return UUID.randomUUID().toString();
         return switch (g) {
             case UUID                  -> UUID.randomUUID().toString();
             case NOW_ISO               -> Instant.now().toString();
             case NOW_EPOCH_SECONDS     -> Instant.now().getEpochSecond();
             case NOW_UPSTREAM_DATETIME -> LocalDateTime.now(ZoneId.systemDefault()).format(UPSTREAM_DATETIME);
+            // TXN_ID without a pre-generated id degrades to a fresh UUID so the pipeline keeps
+            // working; initiator paths that care about correlation always supply one.
+            case TXN_ID                -> (txnId != null && !txnId.isBlank()) ? txnId : UUID.randomUUID().toString();
         };
     }
 }

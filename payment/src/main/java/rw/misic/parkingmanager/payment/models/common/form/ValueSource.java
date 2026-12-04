@@ -15,5 +15,12 @@ public enum ValueSource {
     FORM,
     TOKEN,
     STATIC,
-    AUTO
+    AUTO,
+    /**
+     * Resolve the field name from the submitted form first; if that's null/blank, fall through
+     * to {@code AUTO/generator}. Lets one form config cover two correlation scenarios in the
+     * same payment method: "{@code parkingLogId} when driven from a parking log" vs
+     * "{@code TXN_ID} for ad-hoc field collection".
+     */
+    FORM_OR_AUTO
 }
