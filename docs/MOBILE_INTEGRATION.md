@@ -1,24 +1,26 @@
 # ParkingManager — Mobile Integration Guide
 
-Target audience: an engineer (human or AI) writing the Android/iOS client. Everything here is
-the real wire contract against the ParkingManager backend as of this document's commit.
+Target audience: an engineer (human or AI) writing the Android/iOS client. Everything here
+is the wire contract against the ParkingManager backend. Backend-internal / operator-only
+endpoints (callbacks, template CRUD, provider CRUD, etc.) are **not listed here** — they're
+documented in `ARCHITECTURE.md` instead.
 
 - **Base URL**: `https://{host}/parkingManager` (dev: `http://localhost:9099/parkingManager`)
-- **All paths below are relative to the base URL.** `/api/v1` prefix is part of every path.
-- **Content-Type**: `application/json` for all requests with a body.
-- **Auth**: `Authorization: Bearer <jwt>` on every call that carries `@RequiresValidToken`.
-- **Device header**: `X-Device-Id: <same id you sent in /authenticate.device.id>` — required on protected endpoints; the server checks that the device that holds the token is the one making the call.
+- **All paths below are relative to the base URL** and start with `/api/v1`.
+- **Content-Type**: `application/json` for every request with a body.
+- **Auth**: `Authorization: Bearer <jwt>` on every call marked **🔒** below.
+- **Device header**: `X-Device-Id: <same device.id you sent to /authenticate>` is **mandatory** on every 🔒 call. The server verifies the token was issued to this device — mismatch → 401.
 
 ---
 
-## 0. Response envelope — every response looks like this
+## 0. Response envelope (every response)
 
 **Success**
 
 ```json
 {
   "success": true,
-  "data": { /* endpoint-specific payload */ },
+  "data": { /* endpoint-specific */ },
   "timestamp": "2026-12-04T09:15:33.000Z"
 }
 ```
@@ -34,24 +36,25 @@ the real wire contract against the ParkingManager backend as of this document's 
 }
 ```
 
-HTTP status matches the semantic error (400/401/403/404/409/502/…). Treat `errors[0]` as the
-machine-readable code for routing / i18n lookup. `message` is for logs / dev display.
+HTTP status matches the semantic. `errors[0]` is the machine-readable code; use it for i18n
+and branching. `message` is for logs / dev tooltips.
 
-**Common error codes you'll see across endpoints**
+**Framework-level error codes (any endpoint)**
 
-| Code | HTTP | Meaning | Client action |
-|---|---:|---|---|
-| `TOKEN_MISSING` | 401 | No `Authorization` header | re-login |
-| `TOKEN_MALFORMED` | 401 | Token is not valid JWT | re-login |
-| `TOKEN_EXPIRED` | 401 | Access token expired | call `/authentication/refresh` |
-| `TOKEN_SIGNATURE_INVALID` | 401 | Signature mismatch | re-login |
-| `SESSION_NOT_FOUND` | 401 | Session was killed/revoked | re-login |
-| `SESSION_INACTIVE` | 401 | Session is marked inactive | re-login |
-| `DEVICE_MISMATCH` | 401 | `X-Device-Id` differs from the session's device | re-login |
-| `VALIDATION_FAILED` | 400 | Payload or query param rejected | show field errors in `errors[]` |
-| `NOT_FOUND` | 404 | Resource id doesn't exist | show "not found" |
-| `CONSTRAINT_VIOLATION` | 409 | Duplicate / concurrent edit | retry after reload |
-| `INTERNAL_ERROR` | 500 | Unhandled server error | retry with backoff |
+| HTTP | code | meaning | client action |
+|---:|---|---|---|
+| 401 | `TOKEN_MISSING` | no `Authorization` header | re-login |
+| 401 | `TOKEN_MALFORMED` | not valid JWT | re-login |
+| 401 | `TOKEN_EXPIRED` | access token expired | call `/authentication/refresh` |
+| 401 | `TOKEN_SIGNATURE_INVALID` | signature mismatch | re-login |
+| 401 | `SESSION_NOT_FOUND` | session revoked | re-login |
+| 401 | `SESSION_INACTIVE` | marked inactive | re-login |
+| 401 | `DEVICE_MISMATCH` | `X-Device-Id` differs from the session's | re-login |
+| 400 | `VALIDATION_FAILED` | payload/query rejected — read `errors[]` | fix fields |
+| 400 | `MISSING_PARAMETER` | required query param absent | fix caller |
+| 404 | `NOT_FOUND` | resource id unknown | show "not found" |
+| 409 | `CONSTRAINT_VIOLATION` | duplicate / concurrent edit | reload + retry |
+| 500 | `INTERNAL_ERROR` | unhandled server error | retry with backoff |
 
 ---
 
@@ -59,9 +62,9 @@ machine-readable code for routing / i18n lookup. `message` is for logs / dev dis
 
 ### 1.1 `POST /api/v1/identityProvider/authentication/authenticate`
 
-Logs in with phone + 4-digit PIN. Issues a session + JWT + refresh token. The FCM token on
-`device.firebaseToken` is **persisted on the session** server-side (write-only on the wire; it
-never comes back in a response). Rotating the FCM token later → use `PATCH /sessions/firebase-token`.
+Logs in with phone + 4-digit PIN. Issues a JWT + refresh token. The FCM token on
+`device.firebaseToken` is **persisted on the session** server-side; it's write-only on the
+wire (never returned). To rotate later use §1.6.
 
 **Request**
 
@@ -78,11 +81,12 @@ never comes back in a response). Rotating the FCM token later → use `PATCH /se
 }
 ```
 
-Field notes:
-- `phoneNumber` — leading `0` form, 10 digits (`07xxxxxxxx`)
-- `pin` — 4 digits
-- `device.id` — a stable identifier the mobile picks and keeps (never changes per install). The server pins every session + token to it; **this same value must land on `X-Device-Id` on every subsequent call**.
-- `device.firebaseToken` — the current FCM registration token. Required on first login. Rotate via `/sessions/firebase-token` when Firebase rotates it.
+| field | notes |
+|---|---|
+| `phoneNumber` | 10 digits, leading `0` (`07xxxxxxxx`) |
+| `pin` | 4 digits |
+| `device.id` | **stable per install**; the server pins every session + token to it. This same value goes on `X-Device-Id` on every protected call afterwards. |
+| `device.firebaseToken` | current FCM registration token; rotate later via §1.6 |
 
 **Success — 200**
 
@@ -98,40 +102,26 @@ Field notes:
       "refreshToken": "0669e56e-9fdb-47db-8d7d-83a97877d3fb",
       "expiresInSec": 1800
     },
-    "profile": {
-      "phoneNumber": "0785534672",
-      "names": "Ishimwe Consolateur Aubain"
-    },
-    "role": { "id": 4, "name": "Parking conductor" },
-    "deployment": {
-      "zone":     { "id": 128,    "name": "Kicukiro Centre" },
-      "location": { "id": "1030603", "name": "Kicukiro" }
-    },
-    "supervisor": {
-      "id": 747,
-      "msisdn": "0732767440",
-      "names": "MUGIRAMPUHWE BARTHAZAR"
-    }
-  },
-  "timestamp": "..."
+    "profile":    { "phoneNumber": "0785534672", "names": "Ishimwe Consolateur Aubain" },
+    "role":       { "id": 4, "name": "Parking conductor" },
+    "deployment": { "zone": { "id": 128, "name": "Kicukiro Centre" },
+                    "location": { "id": "1030603", "name": "Kicukiro" } },
+    "supervisor": { "id": 747, "msisdn": "0732767440", "names": "MUGIRAMPUHWE BARTHAZAR" }
+  }
 }
 ```
 
-Field notes for client:
-- The **JWT payload** (base64-decode `accessToken.split('.')[1]`) contains `sub` = userId. If you need the userId client-side without a server round-trip, pull it from there. Don't trust any userId that comes from the request body.
-- `role.id == 4` means conductor — every payment/history/dashboard endpoint auto-scopes to this user. Other roles see broader data.
-- `session.expiresInSec` → use to time the silent refresh.
+Client notes:
+- **userId lives in the JWT's `sub` claim** (base64-decode `accessToken.split('.')[1]`). No endpoint echoes it; never trust a userId sent from the client body.
+- `role.id == 4` = conductor (payment/history/dashboard auto-scoped server-side).
+- Schedule silent refresh at ~`expiresInSec * 0.8`.
 
 **Errors**
 
 | HTTP | code | meaning |
 |---:|---|---|
-| 400 | `VALIDATION_FAILED` | required field missing |
 | 401 | `AUTH_FAILED` | wrong phone / pin |
-| 502 | `INTEGRATIONS_MISICLEGACY_NOT_CONFIGURED` | server misconfigured — contact ops |
 | 502 | `AUTH_UPSTREAM_ERROR` | upstream auth service down |
-
----
 
 ### 1.2 `POST /api/v1/identityProvider/authentication/refresh`
 
@@ -143,64 +133,46 @@ Trades a refresh token for a new access token. Doesn't need `Authorization` head
 { "refreshToken": "0669e56e-9fdb-47db-8d7d-83a97877d3fb" }
 ```
 
-**Success — 200** — same `data.session` block as `/authenticate`.
+**Success** — same `data.session` block as `/authenticate`.
 
 **Errors**
 
 | HTTP | code | meaning |
 |---:|---|---|
-| 401 | `INVALID_REFRESH_TOKEN` | not recognised or already consumed |
+| 401 | `INVALID_REFRESH_TOKEN` | not recognised / already consumed |
 
----
+### 1.3 `POST /api/v1/identityProvider/authentication/logout` 🔒
 
-### 1.3 `POST /api/v1/identityProvider/authentication/logout` (`@RequiresValidToken`)
+Ends the current session. Body empty. `data: null` on 200.
 
-Ends the current session. The JWT is instantly invalid.
+### 1.4 `GET /api/v1/identityProvider/authentication/validateToken` 🔒
 
-**Request body**: empty.
+Returns 200 if the token is valid; 401 otherwise. Use at app start.
 
-**Success — 200** — `data: null`.
+### 1.5 `POST /api/v1/identityProvider/sessions/{sessionId}/kill` 🔒
 
----
+Kills a specific session (yours or someone else's if your role allows). Useful for
+"sign out on all devices".
 
-### 1.4 `GET /api/v1/identityProvider/authentication/validateToken` (`@RequiresValidToken`)
+### 1.6 `PATCH /api/v1/identityProvider/sessions/firebase-token` 🔒
 
-Health-check for the current token. Returns 200 with session info when valid; 401 otherwise.
-
----
-
-### 1.5 `POST /api/v1/identityProvider/sessions/{sessionId}/kill` (`@RequiresValidToken`)
-
-Kills a specific session (yours or another's if role allows). Use for "sign out from all devices".
-
-**Success — 200** — `data: null`.
-
----
-
-### 1.6 `PATCH /api/v1/identityProvider/sessions/firebase-token` (`@RequiresValidToken`)
-
-Rotate the FCM registration token on the current session without re-authenticating.
-
-**Request**
+Rotate the FCM registration token without re-authenticating.
 
 ```json
 { "firebaseToken": "<new FCM token from the SDK>" }
 ```
 
-**Success — 200** — `data: null`.
-
-Call this whenever Firebase hands the client a new token (first app start, token refresh
-callback, after reinstall).
+Call on every app start after login + in the Firebase `onTokenRefresh` callback.
 
 ---
 
 ## 2. Parking operations
 
-### 2.1 `POST /api/v1/parkingManager/parking/park-in` (`@RequiresValidToken`)
+### 2.1 `POST /api/v1/parkingManager/parking/park-in` 🔒
 
-Create a new parking record for a vehicle entering the lot. Fires async: upstream debt
-lookup, upstream contact lookup, SMS owner-notify, inspection scheduling, tariff attachment.
-The async side-effects never block the response.
+Create a parking record for a vehicle entering. Fires async side-effects: upstream debt
+lookup, upstream contact lookup, SMS to owner, inspection scheduling, tariff attachment —
+none of them block the response.
 
 **Request**
 
@@ -208,17 +180,17 @@ The async side-effects never block the response.
 {
   "vehicleNumberPlate": "RAA071W",
   "vehicleType": "class_2",
-  "parkInSessionId": "95055905-5071-4d9a-8e74-cc18e28eb14b",
   "countryCode": "RW"
 }
 ```
 
-| Field | Required | Default / notes |
+| field | required | notes |
 |---|:---:|---|
-| `vehicleNumberPlate` | yes | will be sanitized (uppercase, spaces removed) |
-| `vehicleType` | no | server fills in from `parking_defaults` (currently `class_1`) when omitted |
-| `parkInSessionId` | yes | `session.sessionId` from the active session |
-| `countryCode` | no | ISO-2. Pass `RW` to apply plate-pattern validation; `OTHER` or omit to skip |
+| `vehicleNumberPlate` | ✓ | will be uppercased + space-stripped server-side |
+| `vehicleType` | — | **honoured only when the server is in `UI_PROVIDED` mode**. Under `BACKEND_PROVIDED` (future upstream lookup) the server ignores this field and resolves its own type. Omit to let the server fill in. |
+| `countryCode` | — | ISO-2. Pass `RW` to apply plate-pattern validation; `OTHER` or omit → skip validation |
+
+**Note**: no `parkInSessionId` — the server resolves the session from the bearer token.
 
 **Success — 200**
 
@@ -237,10 +209,9 @@ The async side-effects never block the response.
 }
 ```
 
-Status values the client may see:
+Status values you'll see:
 - `ONGOING` — happy path
-- `VERIFICATION_REQUIRED` — the plate already has an active log by another user; inspection fired on the old session. Don't allow park-out from this device; wait for the inspection to resolve.
-- `COMPLETED` — set after park-out (not relevant on park-in response)
+- `VERIFICATION_REQUIRED` — the plate has an active log by another user; inspection fired on the old session. Hold off on park-out until it resolves.
 
 **Errors**
 
@@ -248,24 +219,15 @@ Status values the client may see:
 |---:|---|---|
 | 400 | `PLATE_INVALID` | plate is empty after sanitisation |
 | 400 | `PLATE_COUNTRY_UNKNOWN` | country code has no pattern catalog |
-| 400 | `PLATE_PATTERN_MISMATCH` | plate doesn't match any known pattern for that country |
-| 400 | `SESSION_NOT_FOUND` | `parkInSessionId` is invalid |
+| 400 | `PLATE_PATTERN_MISMATCH` | plate doesn't match any regex for that country |
 
----
+### 2.2 `PATCH /api/v1/parkingManager/parking/{parkingLogId}/park-out` 🔒
 
-### 2.2 `POST /api/v1/parkingManager/parking/park-out` (`@RequiresValidToken`)
+Close a parking log. Charges are calculated synchronously and already present in the response.
 
-Close a parking log. Triggers charge calculation (synchronous: the response already carries
-`parkingCharges`), billing load to upstream, SMS, and post-archive book-keeping.
-
-**Request**
-
-```json
-{
-  "parkingLogId": "036afb52-5d44-4588-96a2-ea3435f7a8e8",
-  "parkOutSessionId": "95055905-5071-4d9a-8e74-cc18e28eb14b"
-}
-```
+- **No body.**
+- The parking log id is in the path.
+- Session comes from the token.
 
 **Success — 200**
 
@@ -289,87 +251,52 @@ Close a parking log. Triggers charge calculation (synchronous: the response alre
 
 | HTTP | code | meaning |
 |---:|---|---|
-| 404 | `NOT_FOUND` | `parkingLogId` unknown |
+| 404 | `NOT_FOUND` | parking log id unknown |
 | 409 | `PARKING_LOG_ALREADY_COMPLETED` | already parked out |
 | 403 | `PARK_OUT_NOT_OWNER` | role 4: can only park-out vehicles you parked in |
 
----
+### 2.3 `GET /api/v1/parkingManager/parking/{id}` 🔒 / `POST /filter` 🔒
 
-### 2.3 `GET /api/v1/parkingManager/parking/{id}` (`@RequiresValidToken`)
+Standard fetch + filter. Filter payload shape → §6.
 
-Fetch a single parking log.
+### 2.4 `PATCH /api/v1/parkingManager/inspection?id={inspectionId}&isInParking=true|false` 🔒
 
-**Success — 200** — the same shape as park-in response plus billing fields if set.
+Respond to an inspection prompt. **One endpoint, two query params, no body.**
 
----
+- `isInParking=true` → confirms the vehicle is still parked (clears the inspection).
+- `isInParking=false` → confirms the vehicle has left; the backend auto-closes the underlying parking log (synthetic park-out).
 
-### 2.4 `POST /api/v1/parkingManager/parking/filter` (`@RequiresValidToken`)
+**Success — 200** — the resolved `ParkingInspectionCall` row.
 
-Filter + paginate parking logs. See [FilterRequest shape](#filter-shape).
+### 2.5 `GET /api/v1/parkingManager/inspection/{id}` 🔒 / `POST /filter` 🔒
 
-Useful filters:
-- `vehicleNumberPlate` EQ "RAA071W"
-- `status` IN ["ONGOING","VERIFICATION_REQUIRED"]
-- `createdDate` BETWEEN [startISO, endISO]
-
----
-
-### 2.5 `POST /api/v1/parkingManager/inspection/{inspectionId}/still-in-parking` (`@RequiresValidToken`)
-
-Operator confirms the vehicle is still parked in response to an inspection prompt. Resolves
-the inspection row with `USER_COMPLETED`.
-
-**Request body**: empty.
-
-**Success — 200** — the inspection row.
-
----
-
-### 2.6 `POST /api/v1/parkingManager/inspection/{inspectionId}/out-of-parking` (`@RequiresValidToken`)
-
-Operator confirms the vehicle has left. Backend auto-closes the parking log.
-
-**Request body**: empty.
-
-**Success — 200** — the inspection row.
-
----
-
-### 2.7 `GET /api/v1/parkingManager/inspection/{id}` + `POST /filter` — standard CRUD read endpoints.
+Standard fetch + filter.
 
 ---
 
 ## 3. Payments
 
-### 3.1 `POST /api/v1/payment/transaction` (`@RequiresValidToken`)
+### 3.1 `POST /api/v1/payment/transaction` 🔒
 
-Initiate a payment. The payload shape under `form` depends on the method's `form_config`
-(each row in `payment_methods` carries one). The mobile should fetch the method list via
-`/payment/method/filter` and render the form from the returned config — the backend validates
-it the same way regardless of what the client sends.
+Initiate a payment. The form body shape depends on the method's `form_config` (fetched at
+app start via §3.8). **The backend decides SYNC vs ASYNC based on the method's kind** —
+CASH is sync (response carries the terminal state), MOMO is async (response is PENDING,
+the row flips later via webhook / check-status / recon).
 
-**Request — generic shape**
+**Request — generic**
 
 ```json
 {
   "methodName": "CASH_FIELD" | "MOMO_MTN" | "MOMO_AIRTEL",
-  "mode": "SYNC" | "ASYNC",
   "form": { /* per-method fields; see below */ }
 }
 ```
 
-- `mode`:
-  - `SYNC` — response waits for the upstream call; use for CASH (fast) and for interactive MoMo UX if the user wants a result in-screen.
-  - `ASYNC` (default) — response returns immediately with `status=PENDING`; the row flips later via callback / check-status.
-
-**Form bodies by method**
-
-#### `CASH_FIELD`
+#### CASH — `methodName: "CASH_FIELD"`
 
 ```json
 {
   "methodName": "CASH_FIELD",
-  "mode": "SYNC",
   "form": {
     "amount": "100",
     "dest_plate_num": "RAA071W",
@@ -379,12 +306,14 @@ it the same way regardless of what the client sends.
 }
 ```
 
-- `amount`: string, digits with optional 2-dp decimal (regex `^\d+(\.\d{1,2})?$`)
-- `dest_plate_num`: 1-16 chars
-- `paid_by`: optional — who handed over the cash (operator name)
-- `parkingLogId`: **optional** — send when the payment is tied to an ongoing parking log; omit for ad-hoc field collection. The server uses it as the upstream `paymentRef`; if absent, the transaction id is used instead.
+| field | required | notes |
+|---|:---:|---|
+| `amount` | ✓ | digits + optional 2-dp decimal (`^\d+(\.\d{1,2})?$`) |
+| `dest_plate_num` | ✓ | 1–16 chars |
+| `paid_by` | — | who handed over cash (operator name) |
+| `parkingLogId` | ★ | **required when paying for an existing parking log** — i.e. park-out receipt, history screen, customer returning to clear dues. **Omit for casual/ad-hoc field collection** (customer walks up, wants to clear plate dues without a current parking session). |
 
-#### `MOMO_MTN` / `MOMO_AIRTEL`
+#### MOMO — `methodName: "MOMO_MTN"` or `"MOMO_AIRTEL"`
 
 ```json
 {
@@ -399,13 +328,15 @@ it the same way regardless of what the client sends.
 }
 ```
 
-- `amount`: whole-number string (regex `^\d+$`) — MoMo doesn't allow decimals
-- `paymentSPAccountId`: payer MSISDN in 12-digit international form (`^2507[2-9]\d{7}$`) — must be MTN for `MOMO_MTN`, Airtel for `MOMO_AIRTEL`; the upstream SP id is already baked into the method
-- `destAccountId`: the plate being paid for
-- `descr`: 1-60 chars, free text (shown to the payer on the MoMo prompt)
-- `parkingLogId`: **optional** — same semantics as CASH; when present it becomes the upstream `destChargeId`; when absent the transaction id is used
+| field | required | notes |
+|---|:---:|---|
+| `amount` | ✓ | whole number only (`^\d+$`) — MoMo doesn't do decimals |
+| `paymentSPAccountId` | ✓ | payer MSISDN, 12-digit international form (`^2507[2-9]\d{7}$`). Must be MTN for `MOMO_MTN`, Airtel for `MOMO_AIRTEL` |
+| `destAccountId` | ✓ | plate being paid for |
+| `descr` | ✓ | 1–60 chars, shown on the MoMo PIN prompt |
+| `parkingLogId` | ★ | same rule as CASH — required for parking-tied, omit for casual |
 
-**Success — 200** (shape identical for all methods)
+**Success — 200** (same shape regardless of method)
 
 ```json
 {
@@ -422,95 +353,71 @@ it the same way regardless of what the client sends.
     "respondedAt": "...",
     "upstreamRef": "32370238533",
     "errorCode": null,
-    "errorMessage": null,
-    "mappedResponse": { "upstreamRef": "...", "statusHint": "...", "...": "..." },
-    "rawRequest": "{ ... }",
-    "rawResponse": "{ ... }"
+    "errorMessage": null
   }
 }
 ```
 
-Status reference:
+**Status progression**
 
-| Status | Meaning | What mobile should do |
+| status | meaning | mobile action |
 |---|---|---|
-| `PENDING` | Submitted, dispatcher hasn't completed the upstream call | poll or wait for push |
+| `PENDING` | submitted, upstream call in flight (MOMO only; CASH goes straight to terminal) | poll or wait for push |
 | `PENDING_UPSTREAM` | MoMo accepted, waiting on subscriber PIN | poll `/payment/transaction/{id}` or wait for push |
-| `SUCCESS` | Terminal — upstream confirmed | mark paid |
-| `FAILED` | Terminal — failure classified in `errorCode`/`errorMessage` | show user-facing reason |
+| `SUCCESS` | terminal — paid | show receipt |
+| `FAILED` | terminal — `errorCode`/`errorMessage` tell you why | show user-facing reason |
 
-**Payment-specific error codes (MOMO)**
+**MOMO error codes** (on terminal `FAILED`)
 
 | `errorCode` | permanent | meaning |
 |---|:---:|---|
-| `MOMO_REJECTED` | yes | subscriber cancelled the PIN prompt |
+| `MOMO_REJECTED` | yes | subscriber cancelled PIN |
 | `MOMO_UNAUTHORISED` | yes | operator not permitted for that plate |
 | `MOMO_INSUFFICIENT` | yes | insufficient balance |
-| `MOMO_CAP_REACHED` | yes | daily/monthly MoMo cap hit |
+| `MOMO_CAP_REACHED` | yes | daily/monthly cap |
 | `MOMO_DEST_NOT_FOUND` | yes | destination not found |
 | `MOMO_SP_MISMATCH` | yes | MSISDN not on the declared SP |
-| `MOMO_PIN_TIMEOUT` | yes | subscriber never confirmed PIN |
-| `MOMO_DUPLICATE` | yes | duplicate paymentRef — first call wins |
-| `MOMO_UPSTREAM_ERROR` | no | gateway internal error (retried server-side) |
-| `MOMO_UPSTREAM_OUTAGE` | no | partner outage (retried server-side) |
+| `MOMO_PIN_TIMEOUT` | yes | subscriber never confirmed |
+| `MOMO_DUPLICATE` | yes | duplicate paymentRef |
+| `MOMO_UPSTREAM_ERROR` / `MOMO_UPSTREAM_OUTAGE` | no | transient; retried server-side |
 
-**Payment-specific error codes (CASH)**
+**CASH error codes**
 
 | `errorCode` | permanent | meaning |
 |---|:---:|---|
-| `MANUAL_PAYMENT_BAD_REQUEST` | yes | upstream rejected shape (date format, missing field) |
+| `MANUAL_PAYMENT_BAD_REQUEST` | yes | upstream rejected shape |
 | `MANUAL_PAYMENT_DUPLICATE_WINDOW` | yes | same user+amount+plate within 5 min — wait |
 
-**Framework-level payment errors**
+**Framework-level**
 
 | HTTP | code | meaning |
 |---:|---|---|
-| 400 | `VALIDATION_FAILED` | `errors[]` lists the per-field failures |
-| 400 | `PAYMENT_METHOD_UNKNOWN` | `methodName` not in `payment_methods` |
-| 400 | `PAYMENT_METHOD_DISABLED` | method exists but was switched off |
-| 401 | `PAYMENT_SESSION_REQUIRED` | missing token |
-| 401 | `PAYMENT_SESSION_INVALID` | session not found |
-| 401 | `PAYMENT_SESSION_INACTIVE` | session marked inactive |
+| 400 | `VALIDATION_FAILED` | per-field errors in `errors[]` |
+| 400 | `PAYMENT_METHOD_UNKNOWN` | `methodName` not in catalog |
+| 400 | `PAYMENT_METHOD_DISABLED` | method exists but disabled |
+| 401 | `PAYMENT_SESSION_REQUIRED` / `_INVALID` / `_INACTIVE` | session problem |
 
----
-
-### 3.2 `POST /api/v1/payment/callback/{reference}`
-
-Upstream webhook — **mobile should never call this directly**. The reference is the PaymentTransaction.id.
-
-Mentioned for completeness so mobile engineers understand how MoMo rows transition
-from `PENDING_UPSTREAM` to terminal states server-side.
-
----
-
-### 3.3 `GET /api/v1/payment/transaction/{id}` (`@RequiresValidToken`)
+### 3.2 `GET /api/v1/payment/transaction/{id}` 🔒
 
 Fetch a single transaction. Role 4: 403 if it's not your row.
 
----
+### 3.3 `POST /api/v1/payment/transaction/filter` 🔒 — TODAY's transactions
 
-### 3.4 `POST /api/v1/payment/transaction/filter` (`@RequiresValidToken`)
+Role 4: auto-scoped to `userId = <self>`. Body is an optional [FilterRequest](#6-filter-shape-every-filter-endpoint).
+Any filter you pass is AND-ed with the server-injected `createdDate >= start-of-today`.
 
-Filter today's transactions. Role 4: auto-scoped to `userId = <self>`.
+### 3.4 `POST /api/v1/payment/transaction/archive/filter` 🔒 — OLDER transactions
 
-**Body**: optional `FilterRequest`. Any `createdDate >= start-of-today` is injected server-side.
+Same shape, but server injects `createdDate < start-of-today`.
 
-**Success — 200** — paged list of transactions.
+> **UX guideline**: "Today" and "History / Archive" should live on **different tabs or at
+> least a clearly labelled toggle**. Users shouldn't think the archive is their current
+> list — a conductor's muscle memory is "today's work screen"; archive is a separate
+> deliberate action.
 
----
+### 3.5 `GET /api/v1/payment/dashboard` 🔒
 
-### 3.5 `POST /api/v1/payment/transaction/archive/filter` (`@RequiresValidToken`)
-
-Same as `/filter` but for transactions older than today. Use for "history" screens.
-
----
-
-### 3.6 `GET /api/v1/payment/dashboard` (`@RequiresValidToken`)
-
-Today's at-a-glance counters + method/status breakdowns. Role 4: scoped to caller. Other
-roles: system-wide.
-
-**Success — 200**
+Today's at-a-glance counters + breakdowns. Role 4: scoped to self.
 
 ```json
 {
@@ -518,12 +425,8 @@ roles: system-wide.
   "data": {
     "scopedToUserId": "551",
     "windowStart": "2026-12-04T00:00:00.000Z",
-    "total": 7,
-    "success": 4,
-    "pending": 2,
-    "failed": 1,
-    "totalAmount": 1700.0,
-    "successAmount": 1000.0,
+    "total": 7, "success": 4, "pending": 2, "failed": 1,
+    "totalAmount": 1700.0, "successAmount": 1000.0,
     "byMethod": [
       { "methodName": "MOMO_MTN", "count": 4, "amount": 1100.0 },
       { "methodName": "CASH_FIELD", "count": 3, "amount": 600.0 }
@@ -537,18 +440,16 @@ roles: system-wide.
 }
 ```
 
----
+### 3.6 `GET /api/v1/payment/checkBalance?type=vehicle&account={numberPlate}` 🔒
 
-### 3.7 `GET /api/v1/payment/checkBalance` (`@RequiresValidToken`)
-
-Sync balance lookup for field workers. Pluggable by `type`.
+Sync balance lookup. Any authenticated user; no role filter.
 
 **Query parameters**
 
 | name | required | notes |
 |---|:---:|---|
-| `type` | yes | `vehicle` (only type today) |
-| `account` | yes | for `vehicle`: the plate number |
+| `type` | ✓ | lowercase; only `vehicle` today |
+| `account` | ✓ | for `vehicle`: the plate (uppercased server-side) |
 
 **Success — 200**
 
@@ -559,14 +460,12 @@ Sync balance lookup for field workers. Pluggable by `type`.
     "type": "VEHICLE",
     "account": "RAK433N",
     "balance": 1960.00,
-    "checkedAt": "2026-12-04T09:15:33.000Z",
-    "raw": "-1960.0"
+    "checkedAt": "2026-12-04T09:15:33.000Z"
   }
 }
 ```
 
-`balance` is always ≥ 0 (absolute amount owed); upstream signals debt with a negative number but we
-flip the sign. `raw` is the raw upstream text for forensics.
+`balance` is always ≥ 0 (absolute amount owed). Server retries upstream 12× before giving up.
 
 **Errors**
 
@@ -574,23 +473,20 @@ flip the sign. `raw` is the raw upstream text for forensics.
 |---:|---|---|
 | 400 | `CHECK_BALANCE_TYPE_UNKNOWN` | type isn't one of the supported kinds |
 | 400 | `CHECK_BALANCE_ACCOUNT_REQUIRED` | `account` missing |
-| 502 | `BALANCE_CHECK_UPSTREAM_ERROR` | upstream debt service failed (server retries 12×) |
+| 502 | `BALANCE_CHECK_UPSTREAM_ERROR` | upstream debt service failed after retries |
 
----
+### 3.7 `GET /api/v1/payment/chargeTransactions` 🔒 — upstream confirmed-payments passthrough
 
-### 3.8 `GET /api/v1/payment/chargeTransactions` (`@RequiresValidToken`)
-
-Pass-through to the upstream confirmed-payments feed (CASH + MoMo combined). Use for
-"today's payments" dashboards + reconciliation views. Date window defaults to
-**start of yesterday → end of today** (upstream is date-paginated in 2-day windows).
+Returns the system-of-record view (CASH + MoMo combined) from upstream. Default date
+window: **start of yesterday → end of today** (upstream is date-paginated in 2-day slices).
 
 **Query parameters**
 
 | name | required | notes |
 |---|:---:|---|
-| `userId` | no | role 4: always forced to self; other roles: defaults to self, can target another user |
-| `startDateTime` | no | `yyyy-MM-dd HH:mm:ss` local time |
-| `endDateTime` | no | `yyyy-MM-dd HH:mm:ss` local time |
+| `userId` | — | role 4: forced to self. Other roles: defaults to self; can target another userId. |
+| `startDateTime` | — | `yyyy-MM-dd HH:mm:ss` |
+| `endDateTime` | — | `yyyy-MM-dd HH:mm:ss` |
 
 **Success — 200**
 
@@ -616,33 +512,30 @@ Pass-through to the upstream confirmed-payments feed (CASH + MoMo combined). Use
 }
 ```
 
-**Classifying a row into a channel** (same rule the legacy app used):
+**Channel classification (same logic the legacy app uses)**:
 
 ```java
 String channel =
   received.toLowerCase().contains("mtn")    ? "MTN"    :
   received.toLowerCase().contains("airtel") ? "Airtel" :
   received.toLowerCase().contains("tigo")   ? "Tigo"   :
-  typeName != null && (typeName.toLowerCase().contains("cash")
-                    || typeName.toLowerCase().contains("unknown")) ? "Cash" :
+  (typeName != null &&
+     (typeName.toLowerCase().contains("cash") ||
+      typeName.toLowerCase().contains("unknown"))) ? "Cash" :
   "OTHER";
 ```
 
-**Correlation back to our transactions**:
-- CASH rows: `paymentRef` is our `PaymentTransaction.id` (parking flow) or our `ParkingLog.id` (when the mobile sent `parkingLogId`).
-- MOMO rows: `paymentRef` is our `PaymentTransaction.id` (upstream team honours it per agreement).
-- `destChargeId` is our `ParkingLog.id` when parking-driven; otherwise our `PaymentTransaction.id`.
+**Correlation back to our rows**: upstream's `paymentRef` is:
+- our `PaymentTransaction.id` for MOMO
+- our `PaymentTransaction.id` for ad-hoc CASH
+- our `ParkingLog.id` for parking-log-driven CASH
 
-Mobile uses `paymentRef` for 1-to-1 match against local `/payment/transaction/filter` rows.
+Use `paymentRef` to 1-to-1 match against `/payment/transaction/filter` rows.
 
----
+### 3.8 `POST /api/v1/payment/method/filter` 🔒 — methods + form configs
 
-### 3.9 `POST /api/v1/payment/method/filter` (`@RequiresValidToken`)
-
-Returns the enabled payment methods with their full form configs. Use at app start to
-render the payment picker + the method-specific form.
-
-**Success — 200**
+Returns the enabled payment methods + their form configs. Call at app start, cache in
+memory, invalidate on first `PAYMENT_METHOD_UNKNOWN`/`DISABLED` error.
 
 ```json
 {
@@ -657,18 +550,92 @@ render the payment picker + the method-specific form.
         "kind": "CASH",
         "enabled": true,
         "priority": 1,
-        "formConfig": [ /* array of form fields */ ],
+        "formConfig": [ /* field definitions — see §5 */ ],
         "responseMapping": { "upstreamRef": "upstreamRef", "message": "message" }
-      },
-      { /* MOMO_MTN */ },
-      { /* MOMO_AIRTEL */ }
+      }
     ],
     "page": 0, "size": 20, "totalElements": 3, "totalPages": 1
   }
 }
 ```
 
-Each `formConfig` entry has the shape:
+---
+
+## 4. Tariffs + Vehicle Types + Plate patterns
+
+All three are read-only from the mobile's perspective. Call `/filter` at app start to
+populate pickers + offline validation caches.
+
+### 4.1 `POST /api/v1/tariff/vehicleType/filter` 🔒
+
+Returns vehicle types with SVG icons under `config.icon`.
+
+```json
+{
+  "id": "...",
+  "name": "class_1",
+  "alias": "Imodoka nto",
+  "description": "compact SUV, mini van, small pickup track",
+  "config": { "icon": "data:image/svg+xml;base64,..." }
+}
+```
+
+The 9 canonical names are seeded on boot: `moto_bicycle`, `moto_tricle`, `class_1` through `class_7`.
+
+### 4.2 `POST /api/v1/tariff/tariffs/filter` 🔒
+
+Tariff rows (one per vehicle type) with `tariffConfig` + `chargeCapConfig`. Optional for
+mobile — charges are computed server-side. Useful if you want to show a rate card.
+
+### 4.3 `POST /api/v1/parkingManager/pattern/filter` 🔒
+
+Returns the plate-pattern catalog for client-side validation.
+
+```json
+{
+  "success": true,
+  "data": {
+    "content": [
+      {
+        "id": "...",
+        "country": "Rwanda",
+        "countryCode": "RW",
+        "flagLocal": "🇷🇼",
+        "sortOrder": 1,
+        "patterns": [
+          "^R[A-Z]{2}\\d{3}[A-Z]$",
+          "^R[A-Z]{2}\\d{3,4}$",
+          "^GR\\s?\\d{3,4}$",
+          "^UN\\s?\\d{3,4}$",
+          "^CD\\s?\\d{3,4}$",
+          "^IT\\s?\\d{3,4}$"
+        ]
+      },
+      {
+        "id": "...",
+        "country": "Others",
+        "countryCode": "OTHER",
+        "flagLocal": "🌐",
+        "sortOrder": 99,
+        "patterns": []
+      }
+    ]
+  }
+}
+```
+
+Patterns are Java-flavour regex. OR-join them into a single pattern for lightweight
+client-side validation; always still post to `/park-in` with the `countryCode` so the server
+runs its authoritative check.
+
+**Sentinel**: `OTHER` means "pass-through" — the server skips regex validation when
+`countryCode=OTHER` is sent on park-in.
+
+---
+
+## 5. Form-config rendering rules (payment forms + any `form_config`-driven surface)
+
+Each entry in `formConfig` has this shape:
 
 ```json
 {
@@ -685,58 +652,43 @@ Each `formConfig` entry has the shape:
   },
   "value": {
     "source": "FORM" | "TOKEN" | "STATIC" | "AUTO" | "FORM_OR_AUTO",
-    "path": "parkingLogId",          // for TOKEN / FORM_OR_AUTO
-    "value": "2484",                  // for STATIC
+    "path": "parkingLogId",
+    "value": "2484",
     "generator": "UUID" | "NOW_ISO" | "NOW_EPOCH_SECONDS" | "NOW_UPSTREAM_DATETIME" | "TXN_ID"
   },
   "isVisible": true
 }
 ```
 
-**Client-side rendering rule**: only render a field when `isVisible == true`. Everything else
-(TOKEN/STATIC/AUTO/FORM_OR_AUTO) is backend-filled. The client submits ONLY the visible-FORM
-field values plus (optionally) `parkingLogId`.
+**Rendering rules the mobile MUST follow**:
+
+| Condition | What the mobile does |
+|---|---|
+| `isVisible == true` **AND** `source == FORM` | Render an input. Required if `validation.required` is missing or true. Enforce `type`, `regex`, `min`, `max` client-side. Submit as `form[fieldName]`. |
+| `isVisible == true` **AND** `source != FORM` | **Do not render — do not submit.** These are server-provided values that happen to be flagged visible for operator inspection; the server rejects attempts to override them. (Current catalog has none; included for completeness.) |
+| `isVisible == false` **AND** `source == FORM` | Don't render. **Also don't submit automatically** — this is a server-recognised FORM field with a special purpose (today: `parkingLogId`). Submit only when the business flow calls for it (see "parkingLogId rule" below). |
+| `isVisible == false` **AND** `source == TOKEN` | Backend resolves from the session. Mobile ignores entirely. |
+| `isVisible == false` **AND** `source == STATIC` | Backend plugs in a literal. Mobile ignores entirely. |
+| `isVisible == false` **AND** `source == AUTO` | Backend generates per call (UUID, date, transaction id). Mobile ignores entirely. |
+| `isVisible == false` **AND** `source == FORM_OR_AUTO` | Backend reads the form field named by `value.path`; if absent/blank falls back to `value.generator`. Mobile ignores this entry but **may submit `form[path]`** when the business requires it. |
+
+**parkingLogId rule**:
+- Payment flow driven by a parking log (park-out receipt, history top-up, customer settling an old debt) → **submit `form.parkingLogId = <log.id>`**.
+- Payment flow with no parking log (casual customer clearing dues) → **omit `form.parkingLogId`** entirely.
+
+The server reads `parkingLogId` from the form when it's present and uses it as the upstream
+correlation id (CASH `paymentRef` or MOMO `destChargeId`); when it's absent the server uses
+the generated transaction id. Either path works; the correlation convention in the recon
+feed (§3.7) reflects which one happened.
+
+**Validation severity**: client-side validation is **advisory** — the server re-validates and
+rejects with `VALIDATION_FAILED` + per-field messages in `errors[]`. If `errors[]` returns a
+field name you don't render, there's a form_config drift; invalidate your cached methods and
+refetch `/payment/method/filter`.
 
 ---
 
-## 4. Tariffs + Vehicle Types
-
-### 4.1 `POST /api/v1/tariff/vehicleType/filter` (`@RequiresValidToken`)
-
-Returns all vehicle types with their icons (base64 SVG under `config.icon`). Use for the
-park-in type picker.
-
-```json
-{
-  "success": true,
-  "data": {
-    "content": [
-      {
-        "id": "...",
-        "name": "class_1",
-        "alias": "Imodoka nto",
-        "description": "compact SUV, mini van, small pickup track",
-        "config": { "icon": "data:image/svg+xml;base64,..." }
-      }
-    ]
-  }
-}
-```
-
-The 9 canonical types are seeded on boot: `moto_bicycle`, `moto_tricle`, `class_1` through `class_7`.
-Full CRUD is available (`POST`, `GET /{id}`, `PUT`, `PATCH`, `DELETE`) but mobile should treat the list
-as read-only.
-
-### 4.2 `POST /api/v1/tariff/tariffs/filter` (`@RequiresValidToken`)
-
-Returns tariff rows (one per vehicle type) with `tariffConfig` (charge model) + `chargeCapConfig`.
-
-Mobile usually doesn't need this directly — charges are computed server-side on park-out — but
-it's there if you want to show the rate to the user before they park in.
-
----
-
-## 5. Filter shape (reused across every `/filter` endpoint)
+## 6. Filter shape (every `/filter` endpoint)
 
 ```json
 {
@@ -751,12 +703,6 @@ it's there if you want to show the rate to the user before they park in.
   "orMode": false
 }
 ```
-
-Operators supported: `EQ, NEQ, GT, GTE, LT, LTE, LIKE, NOT_LIKE, STARTS_WITH, ENDS_WITH, CONTAINS, IN, NOT_IN, BETWEEN, IS_NULL, IS_NOT_NULL`, plus `JSON_EQ, JSON_NEQ, JSON_LIKE, JSON_CONTAINS` for fields that live inside a JSON column (use `column.dot.path` as `field`).
-
-`field` supports dot notation to reach into relations:
-- `vehicleTariffType.vehicleType.name EQ 'class_1'`
-- `parkInSession.userId EQ '551'`
 
 **Response**
 
@@ -773,164 +719,253 @@ Operators supported: `EQ, NEQ, GT, GTE, LT, LTE, LIKE, NOT_LIKE, STARTS_WITH, EN
 }
 ```
 
-Role 4 scoping is automatic on payment filters; on other endpoints (parking logs, inspections) the server returns whatever the caller is allowed to see.
+### 6.1 `GET /api/v1/utilities/filterOperators`
+
+Returns the catalog of supported operators + the UI shape of their right-hand-side input.
+**No auth required** — pure framework reference.
+
+```json
+{
+  "success": true,
+  "data": [
+    { "name": "EQ",          "label": "Equals",            "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "NEQ",         "label": "Not equal",         "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "GT",          "label": "Greater than",      "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "GTE",         "label": "Greater than or equal", "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "LT",          "label": "Less than",         "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "LTE",         "label": "Less than or equal","valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "LIKE",        "label": "Matches pattern",   "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "NOT_LIKE",    "label": "Does not match",    "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "STARTS_WITH", "label": "Starts with",       "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "ENDS_WITH",   "label": "Ends with",         "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "CONTAINS",    "label": "Contains",          "valueShape": "SCALAR", "fieldShape": "PLAIN" },
+    { "name": "IN",          "label": "In list",           "valueShape": "LIST",   "fieldShape": "PLAIN" },
+    { "name": "NOT_IN",      "label": "Not in list",       "valueShape": "LIST",   "fieldShape": "PLAIN" },
+    { "name": "BETWEEN",     "label": "Between (inclusive)","valueShape": "PAIR",  "fieldShape": "PLAIN" },
+    { "name": "IS_NULL",     "label": "Is empty",          "valueShape": "NONE",   "fieldShape": "PLAIN" },
+    { "name": "IS_NOT_NULL", "label": "Has a value",       "valueShape": "NONE",   "fieldShape": "PLAIN" },
+    { "name": "JSON_EQ",     "label": "JSON equals",       "valueShape": "SCALAR", "fieldShape": "JSON_PATH" },
+    { "name": "JSON_NEQ",    "label": "JSON not equal",    "valueShape": "SCALAR", "fieldShape": "JSON_PATH" },
+    { "name": "JSON_LIKE",   "label": "JSON matches",      "valueShape": "SCALAR", "fieldShape": "JSON_PATH" },
+    { "name": "JSON_CONTAINS", "label": "JSON contains",   "valueShape": "SCALAR", "fieldShape": "JSON_PATH" }
+  ]
+}
+```
+
+**valueShape** tells the mobile how to render the right-hand-side input:
+- `NONE` — no input (hide the value field)
+- `SCALAR` — single value input
+- `LIST` — multi-value input (chip / tag / comma-separated)
+- `PAIR` — exactly two values (for BETWEEN; render two inputs)
+
+**fieldShape** tells the mobile what to accept as the `field` on the left-hand-side:
+- `PLAIN` — dotted entity path (`status`, `vehicleTariffType.name`)
+- `JSON_PATH` — `columnName.dot.path.inside.the.json` (for JSON_* operators)
+
+**Field path with dots** — the server supports relation traversal (`vehicleTariffType.vehicleType.name`); surface this in the UI if the user needs to filter on a nested field.
 
 ---
 
-## 6. Push notifications (Firebase)
+## 7. Firebase push messages (what the mobile will receive)
 
-The server pushes FCM notifications for the following events — the mobile client just needs
-to have a valid FCM token registered on the session (see §1.6).
+Every FCM template the backend dispatches carries a **`data.type`** field that the mobile
+routes on. Build one FCM `onMessage` handler that switches on `data.type` and dispatches to a
+per-type executor / navigator.
 
-### 6.1 Inspection prompt — template `INSPECTION_CALL`
+### 7.1 `INSPECTION_CALL`
 
-Fires 30 min after park-in and every 30 min after (configurable). The message pushes to the
-user who parked the vehicle in.
+Fires on every inspection prompt — 30 min after park-in and every 30 min after that (configurable), plus on duplicate-park verification.
 
-**Payload (`data` block)**
+**notification block** — `title = "Inspection required"`, `body = "Please confirm vehicle {plate} is still in parking"`.
+
+**data block**
+
+| key | value | mobile uses |
+|---|---|---|
+| `type` | `"INSPECTION_CALL"` | router key |
+| `event_id` | inspection id | → `PATCH /inspection?id=<event_id>&isInParking=true\|false` |
+| `parking_log_id` | the parking log | deep-link context |
+| `vehicle_plate` | the plate | display |
+
+**Expected mobile behaviour**: foreground → modal with Yes/No; background → notification with two action buttons that fire the PATCH directly without opening the app; after response, dismiss.
+
+### 7.2 `PARK_IN_CONFIRMATION`
+
+Fires right after a successful park-in.
+
+**notification** — `title = "Vehicle parked in"`, `body = "Vehicle {plate} parked in at {time}. Tariff: {tariff}"`.
+
+**data block**
 
 | key | value |
 |---|---|
-| `event_id` | inspection id — POST to `/inspection/{event_id}/still-in-parking` OR `/out-of-parking` |
-| `parking_log_id` | parking log id |
+| `type` | `"PARK_IN_CONFIRMATION"` |
+| `event_id` | inspection id or N/A |
+| `parking_log_id` | the parking log |
 | `vehicle_plate` | the plate |
 
-**Notification block**: title = `"Inspection required"`, body = `"Please confirm vehicle {plate} is still in parking"`.
+**Mobile**: informational only; refresh any "currently parked" list; deep-link on tap to the parking log detail.
 
-### 6.2 Park-in confirmation — template `PARK_IN_CONFIRMATION`
+### 7.3 `PARK_OUT_COMPLETED`
 
-Fires right after a successful park-in. Data payload: `event_id`, `parking_log_id`, `vehicle_plate`.
+Fires after park-out + charge calc.
 
-### 6.3 Park-out receipt — template `PARK_OUT_COMPLETED`
+**notification** — `title = "Parking receipt"`, `body = "Vehicle {plate} parked out at {time}. Total charge: {amount} RWF"`.
 
-Fires right after park-out with charges computed. Data payload adds `amount`.
+**data block**
 
-### 6.4 Session ended — template `SESSION_LOGGED_OUT`
+| key | value |
+|---|---|
+| `type` | `"PARK_OUT_COMPLETED"` |
+| `event_id` | — |
+| `parking_log_id` | the parking log |
+| `vehicle_plate` | the plate |
+| `amount` | total charge, string |
 
-Fires when a session is killed from another device or forcibly terminated. Mobile should
-clear local state + navigate to login on receipt.
+**Mobile**: refresh dashboard; offer "pay now" shortcut that pre-fills the payment form with the parking log id.
 
-**Important**: SMS templates (`FR_CAR_IN_ACTION`, `RW_CAR_OUT_ACTION`, etc.) are dispatched to
-the vehicle owner's MSISDN, NOT to the conductor's phone. Mobile shouldn't try to receive those.
+### 7.4 `SESSION_LOGGED_OUT`
+
+Fires when a session is killed by another device or forcibly ended.
+
+**notification** — `title = "Signed out"`, `body = "Your session was ended. Sign in again if this wasn't you."`.
+
+**data block**
+
+| key | value |
+|---|---|
+| `type` | `"SESSION_LOGGED_OUT"` |
+| `event_id` | — |
+| `session_id` | the killed session id |
+
+**Mobile**: if `session_id` matches the device's current session → wipe local state and navigate to login.
+
+### 7.5 Mobile router skeleton
+
+```js
+function onFcmMessage(remoteMessage) {
+  const type = remoteMessage.data?.type;
+  switch (type) {
+    case "INSPECTION_CALL":       return handleInspection(remoteMessage.data);
+    case "PARK_IN_CONFIRMATION":  return handleParkInConfirmation(remoteMessage.data);
+    case "PARK_OUT_COMPLETED":    return handleParkOutReceipt(remoteMessage.data);
+    case "SESSION_LOGGED_OUT":    return handleSessionTerminated(remoteMessage.data);
+    default:
+      console.warn("unknown FCM type", type, remoteMessage);
+  }
+}
+```
+
+The backend never sends another `type` to mobile. SMS templates (`FR_CAR_IN_ACTION`,
+`RW_CAR_OUT_ACTION`, etc.) go to the vehicle owner's MSISDN, not to the conductor's device.
 
 ---
 
-## 7. Business flows (step-by-step)
+## 8. Business flows (step-by-step)
 
-### 7.1 App start / resume
+### 8.1 App start / resume
 
-1. Pull access token + refresh token from secure storage.
-2. If missing or `/validateToken` returns 401 → navigate to login.
-3. Otherwise:
-   a. `PATCH /sessions/firebase-token` with the current FCM token (safe to call every start — the backend only writes when it changed).
-   b. `GET /payment/method/filter` + `POST /tariff/vehicleType/filter` to populate pickers.
-   c. Navigate to home.
+1. Load tokens from secure storage.
+2. `GET /authentication/validateToken` — on 401 → navigate to login.
+3. `PATCH /sessions/firebase-token` with the current FCM token (idempotent — backend only writes when it changed).
+4. In parallel — `POST /payment/method/filter`, `POST /tariff/vehicleType/filter`, `POST /parkingManager/pattern/filter`, `GET /utilities/filterOperators` — populate local caches.
+5. Navigate to home.
 
-### 7.2 Login
+### 8.2 Login
 
-1. User enters phone + PIN.
-2. Collect `device.id` (stable Android ID / iOS identifier) + `device.firebaseToken` (`FirebaseMessaging.getToken()`).
-3. `POST /authenticate`.
-4. Store `sessionId`, `accessToken`, `refreshToken`, `expiresInSec`, `role.id`, `userId` (from JWT `sub`).
-5. Schedule a silent refresh at `expiresInSec * 0.8` seconds.
+1. Collect phone + PIN.
+2. Collect `device.id` (stable per install) + `device.firebaseToken`.
+3. `POST /authenticate` → persist tokens + userId (from JWT `sub`) + role.id.
+4. Schedule silent refresh at `expiresInSec * 0.8`.
 
-### 7.3 Silent refresh
+### 8.3 Silent refresh
 
-1. `POST /authentication/refresh` with the stored refresh token.
-2. On 200 → replace access + refresh in storage.
-3. On 401 `INVALID_REFRESH_TOKEN` → force logout + redirect to login.
+1. `POST /authentication/refresh`.
+2. 200 → replace tokens; 401 `INVALID_REFRESH_TOKEN` → force logout.
 
-### 7.4 Park-in happy path
+### 8.4 Park-in happy path
 
-1. User enters plate + (optional) selects a vehicleType from the local catalog.
-2. `POST /parking/park-in`.
-3. On `status=ONGOING` → navigate to the "parked" screen.
-4. On `status=VERIFICATION_REQUIRED` → show "another conductor has this plate open; waiting for verification".
-5. (optional) `GET /payment/checkBalance?type=vehicle&account={plate}` to show the owner's outstanding debt.
+1. User enters plate + (optional) vehicle type.
+2. `POST /parking/park-in` — body is just `{vehicleNumberPlate, vehicleType?, countryCode?}`.
+3. Response `status=ONGOING` → navigate to the parked screen.
+4. Response `status=VERIFICATION_REQUIRED` → explain "another conductor has this plate open; waiting for verification"; disable park-out until it resolves.
+5. (optional) `GET /payment/checkBalance?type=vehicle&account={plate}` to show existing dues.
 
-### 7.5 Park-out → payment
+### 8.5 Park-out → payment
 
-1. `POST /parking/park-out` — server returns `parkingCharges` immediately.
-2. Show the amount to the user; ask for payment method.
+1. `PATCH /parking/{parkingLogId}/park-out` — no body, server returns `parkingCharges`.
+2. Show the amount; ask for payment method.
 3. If CASH:
-   a. `POST /payment/transaction` with `methodName=CASH_FIELD, mode=SYNC, form={amount, dest_plate_num, paid_by?, parkingLogId=<log.id>}`.
-   b. 200 + `status=SUCCESS` → receipt screen.
+   - `POST /payment/transaction` with `{methodName: "CASH_FIELD", form: {amount, dest_plate_num, paid_by?, parkingLogId}}` — backend dispatches sync; response carries terminal state immediately.
 4. If MOMO:
-   a. `POST /payment/transaction` with `methodName=MOMO_MTN|MOMO_AIRTEL, form={..., parkingLogId=<log.id>}`.
-   b. Response `status=PENDING` → show "waiting for PIN" screen.
-   c. Poll `GET /payment/transaction/{id}` every 5-10 s, OR wait for the push notification from the backend. Transitions: `PENDING` → `PENDING_UPSTREAM` → `SUCCESS` / `FAILED`.
-   d. On `FAILED` → display `message` (localised by `errorCode`).
+   - `POST /payment/transaction` with `{methodName: "MOMO_MTN"|"MOMO_AIRTEL", form: {amount, paymentSPAccountId, destAccountId, descr, parkingLogId}}` — response is `PENDING`.
+   - Poll `GET /payment/transaction/{id}` every 5–10 s **or** wait for FCM (`PARK_OUT_COMPLETED` arrives only after terminal success).
+   - Transitions: `PENDING` → `PENDING_UPSTREAM` → `SUCCESS` / `FAILED`.
+   - Terminal `FAILED` → display `message` localised by `errorCode`.
 
-### 7.6 Field-worker ad-hoc payment collection
+### 8.6 Field-worker ad-hoc payment collection (no parking log)
 
-Same as §7.5 but **omit `parkingLogId`** from the form. The server generates one.
+Same as 8.5 but **omit `parkingLogId`** from the form entirely. The server generates one and
+uses it as the upstream correlation id.
 
-### 7.7 Dashboard / history screens
+### 8.7 Dashboard / history
 
-- "Today" screen → `GET /payment/dashboard` + `POST /payment/transaction/filter` (default — today's rows).
-- "History" screen → `POST /payment/transaction/archive/filter` (older than today).
-- "Upstream confirmed" screen → `GET /payment/chargeTransactions` (what actually landed in the payments system of record).
+- **Today tab** — `GET /payment/dashboard` for counters; `POST /payment/transaction/filter` with your UI's filters for the list.
+- **History / Archive tab** — must be clearly separate from "Today". `POST /payment/transaction/archive/filter`.
+- **Upstream confirmed** screen (ground truth) — `GET /payment/chargeTransactions`.
 
-### 7.8 Vehicle balance lookup
+### 8.8 Vehicle balance lookup
 
-`GET /payment/checkBalance?type=vehicle&account={plate}` — call it from the park-in form as
-a soft nudge ("owes RWF 1,960"), and from a standalone "check balance" screen in the field.
+`GET /payment/checkBalance?type=vehicle&account={plate}` — from the park-in form (soft nudge: "owes RWF 1,960") + from a standalone "check balance" tool.
 
-### 7.9 Inspection response
+### 8.9 Inspection response
 
-1. FCM push lands with `event_id` in `data`.
-2. Deep-link into an "inspection" screen showing plate + two buttons.
-3. User taps "Still in parking" → `POST /inspection/{event_id}/still-in-parking`.
-4. User taps "Out" → `POST /inspection/{event_id}/out-of-parking`.
-5. Either way, 200 closes the modal; the server resolves the parking log state.
-6. If the user does nothing, the server times out the inspection after 5 min (config) and resolves it on their behalf (treated as "not in parking anymore").
+1. FCM push lands with `data.type = "INSPECTION_CALL"`.
+2. Foreground: open modal; background: notification actions.
+3. Button "Still in parking" → `PATCH /inspection?id={event_id}&isInParking=true`.
+4. Button "Out" → `PATCH /inspection?id={event_id}&isInParking=false`.
+5. Dismiss on 200.
+6. If user ignores for 5 min, server times out → `PARK_OUT_COMPLETED` (synthetic park-out) may land instead.
 
-### 7.10 Logout
+### 8.10 Session killed from elsewhere
+
+1. FCM `data.type == "SESSION_LOGGED_OUT"` lands.
+2. If `data.session_id == localSessionId` → wipe + navigate to login.
+
+### 8.11 Logout
 
 1. `POST /authentication/logout`.
-2. Clear local storage.
-3. Unregister FCM token locally (optional — backend will mark it stale when the session is killed).
-4. Navigate to login.
+2. Clear local tokens + caches.
+3. Navigate to login.
 
 ---
 
-## 8. Change log vs the legacy backend
-
-This backend is a drop-in replacement for the KVCS legacy stack for the mobile's use cases.
-Key behavioural differences to keep in mind when porting:
+## 9. Change log vs the legacy backend
 
 | Area | Legacy | New |
 |---|---|---|
 | Base path | multiple services | single `/parkingManager/api/v1` |
 | Auth | opaque session id | JWT + refresh token |
-| Device id | header `X-Device` | header `X-Device-Id` + mandatory on every protected call |
-| FCM token | registered on login only | also rotatable via `PATCH /sessions/firebase-token` |
-| Parking types | strings matched loosely | enum of 9 canonical types; `class_1` default when omitted |
-| Payment method pick | client hardcoded | server-driven form config under `/payment/method/filter` |
-| Payment ref | client-generated | server-generated; mobile sends `parkingLogId` to override `paymentRef`/`destChargeId` |
-| Dashboard | aggregated client-side from `/paymentTransactions` | `/payment/dashboard` returns the counters directly; `/chargeTransactions` is still there if you want the raw list |
-| Inspection prompt | SMS or in-app poll | FCM push with deep-link payload |
-| Vehicle debt check | separate `/accounts` endpoint | `/payment/checkBalance?type=vehicle` |
+| Device id | header `X-Device` | header `X-Device-Id`, pinned per session, mandatory everywhere |
+| FCM token | registered at login | also rotatable via `PATCH /sessions/firebase-token` |
+| Park-in | sessionId in body | **sessionId from token**; only plate/vehicleType/countryCode in body |
+| Park-out | POST with body | **PATCH `/{id}/park-out`, no body** |
+| Inspection | two POST endpoints | **one PATCH with `?id=&isInParking=`** |
+| Payment mode | client decides SYNC/ASYNC | **backend picks** (CASH → sync, MOMO → async) |
+| Payment ref | client-generated | server-generated; mobile sends `parkingLogId` when parking-driven |
+| Dashboard | aggregated client-side | `/payment/dashboard` returns counters directly |
+| Vehicle debt | `/accounts` | `/payment/checkBalance?type=vehicle&account=…` |
+| Filter operators | hardcoded in app | `GET /utilities/filterOperators` returns the catalog |
+| FCM routing | string-matching on title | **`data.type` discriminator** |
+| Plate patterns | hardcoded in app | `/parkingManager/pattern/filter` catalog (seeded RW + OTHER) |
 | Error envelope | mixed shapes | always `{success, message, errors[], timestamp}` |
 
 ---
 
-## 9. Dev / staging info
+## 10. Dev / staging info
 
 - Base URL (dev): `http://localhost:9099/parkingManager`
-- Base URL (staging): ask ops
 - Health: `GET /management/health`
 - OpenAPI JSON: `GET /v3/api-docs` — importable into Postman / Insomnia
 - Swagger UI: `GET /swagger-ui.html`
-- Test credentials for staging: ask ops (same conductor account + PIN model)
-
-If you need to replay a MoMo payment during development without hitting MTN: start a payment
-with `mode=SYNC`, let it return `PENDING_UPSTREAM`, then simulate the callback:
-
-```bash
-curl -X POST http://localhost:9099/parkingManager/api/v1/payment/callback/{txnId} \
-  -H 'Content-Type: application/json' \
-  -d '{"statusCode": 200, "message": "Payment confirmed"}'
-```
-
-The callback classifier on the method decides SUCCESS / FAILED from `statusCode` + `message`.
+- Test credentials for staging: ask ops

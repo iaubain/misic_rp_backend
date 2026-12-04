@@ -113,13 +113,17 @@ public class PaymentInitiator {
             return txnRepo.save(saved);
         }
 
-        boolean sync = "SYNC".equalsIgnoreCase(request.mode());
+        // Dispatch mode is derived from the method's kind — clients don't choose:
+        //  • CASH → SYNC, so the field worker sees the terminal state on the response.
+        //  • MOMO (MTN/Airtel) → ASYNC, so the PIN-prompt latency doesn't hold the HTTP connection;
+        //    the row flips later via webhook callback or check-status.
+        boolean sync = method.getKind() == rw.misic.parkingmanager.payment.models.common.PaymentKind.CASH;
         if (sync) {
             IntegrationCallResult result = integration.invokeSync(method.getIntegrationTemplate(), context, saved.getId());
             return applyResult(saved, result, method);
         }
         integration.invokeAsync(method.getIntegrationTemplate(), context, saved.getId());
-        log.info("payment {} dispatched to {} (correlationId={})",
+        log.info("payment {} dispatched to {} (async, correlationId={})",
                 saved.getId(), method.getIntegrationTemplate(), saved.getId());
         return saved;
     }

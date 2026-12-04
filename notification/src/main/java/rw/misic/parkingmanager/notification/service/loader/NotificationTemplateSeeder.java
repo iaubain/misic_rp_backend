@@ -32,6 +32,8 @@ public class NotificationTemplateSeeder {
 
     /** Canonical set — shared with the health indicator so there's one source of truth. */
     public static final List<Default> DEFAULTS = List.of(
+            // data.type is the mobile-side discriminator — the client routes on it without
+            // having to parse the title/body copy. Every FCM template below carries one.
             new Default(
                     "INSPECTION_CALL",
                     "Inspection required",
@@ -40,6 +42,7 @@ public class NotificationTemplateSeeder {
                     linked(Map.entry("priority", "HIGH"),
                            Map.entry("ttl", "86400s"),
                            Map.entry("data", linked(
+                                   Map.entry("type", "INSPECTION_CALL"),
                                    Map.entry("event_id", "${eventId}"),
                                    Map.entry("parking_log_id", "${parkingLogId}"),
                                    Map.entry("vehicle_plate", "${plate}"))))
@@ -52,6 +55,7 @@ public class NotificationTemplateSeeder {
                     linked(Map.entry("priority", "NORMAL"),
                            Map.entry("ttl", "3600s"),
                            Map.entry("data", linked(
+                                   Map.entry("type", "PARK_IN_CONFIRMATION"),
                                    Map.entry("event_id", "${eventId}"),
                                    Map.entry("parking_log_id", "${parkingLogId}"),
                                    Map.entry("vehicle_plate", "${plate}"))))
@@ -64,6 +68,7 @@ public class NotificationTemplateSeeder {
                     linked(Map.entry("priority", "NORMAL"),
                            Map.entry("ttl", "86400s"),
                            Map.entry("data", linked(
+                                   Map.entry("type", "PARK_OUT_COMPLETED"),
                                    Map.entry("event_id", "${eventId}"),
                                    Map.entry("parking_log_id", "${parkingLogId}"),
                                    Map.entry("vehicle_plate", "${plate}"),
@@ -77,6 +82,7 @@ public class NotificationTemplateSeeder {
                     linked(Map.entry("priority", "HIGH"),
                            Map.entry("ttl", "86400s"),
                            Map.entry("data", linked(
+                                   Map.entry("type", "SESSION_LOGGED_OUT"),
                                    Map.entry("event_id", "${eventId}"),
                                    Map.entry("session_id", "${sessionId}"))))
             ),
@@ -114,6 +120,10 @@ public class NotificationTemplateSeeder {
             )
     );
 
+    // Mobile relies on data.type to route pushes; earlier seeds predate the discriminator.
+    private static final List<String> FCM_TEMPLATES_WITH_TYPE = List.of(
+            "INSPECTION_CALL", "PARK_IN_CONFIRMATION", "PARK_OUT_COMPLETED", "SESSION_LOGGED_OUT");
+
     private final NotificationTemplateReadRepository readRepo;
     private final NotificationTemplateWriteRepository writeRepo;
     private final JdbcTemplate jdbc;
@@ -131,6 +141,7 @@ public class NotificationTemplateSeeder {
     @PostConstruct
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public void seedIfMissing() {
+        backfillFcmDataType();
         int created = 0;
         int revived = 0;
         int skipped = 0;
@@ -173,6 +184,25 @@ public class NotificationTemplateSeeder {
         }
         log.info("notification template seeder: {} created, {} revived, {} already present (out of {} defaults)",
                 created, revived, skipped, DEFAULTS.size());
+    }
+
+    /**
+     * One-shot migration: force-sets {@code metadata.data.type} on the four FCM templates
+     * so mobile clients can route on it even for DBs seeded before the discriminator existed.
+     * Idempotent — only touches rows that lack the key.
+     */
+    private void backfillFcmDataType() {
+        for (String tpl : FCM_TEMPLATES_WITH_TYPE) {
+            Integer touched = jdbc.update(
+                    "UPDATE notification_templates " +
+                            "SET metadata = JSON_SET(metadata, '$.data.type', ?), updated_date = NOW() " +
+                            "WHERE name = ? AND deleted_at IS NULL " +
+                            "AND JSON_EXTRACT(metadata, '$.data.type') IS NULL",
+                    tpl, tpl);
+            if (touched != null && touched > 0) {
+                log.info("backfilled data.type='{}' on notification template {}", tpl, tpl);
+            }
+        }
     }
 
     public record Default(String name, String subject, String body,

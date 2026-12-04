@@ -12,7 +12,6 @@ import rw.misic.parkingmanager.identity.repository.read.parking_manager.UserSess
 import rw.misic.parkingmanager.identity.service.common.UserSessionLookupService;
 import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
 import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
-import rw.misic.parkingmanager.operations.models.common.ParkOutRequest;
 import rw.misic.parkingmanager.operations.models.common.ParkingStatus;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingDefaults;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
@@ -77,8 +76,8 @@ public class ParkingLogServiceImpl implements ParkingLogService {
 
     @Override
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
-    public ParkingLog parkIn(RequestBaseData ctx, ParkInRequest request) {
-        UserSession session = requireSession(request.parkInSessionId());
+    public ParkingLog parkIn(RequestBaseData ctx, ParkInRequest request, String sessionId) {
+        UserSession session = requireSession(sessionId);
 
         String plate = UtilPlateSanitizer.sanitize(request.vehicleNumberPlate());
         if (plate == null) {
@@ -122,9 +121,9 @@ public class ParkingLogServiceImpl implements ParkingLogService {
 
     @Override
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
-    public ParkingLog parkOut(RequestBaseData ctx, ParkOutRequest request) {
-        UserSession session = requireSession(request.parkOutSessionId());
-        ParkingLog pl = requireById(request.parkingLogId());
+    public ParkingLog parkOut(RequestBaseData ctx, String parkingLogId, String sessionId) {
+        UserSession session = requireSession(sessionId);
+        ParkingLog pl = requireById(parkingLogId);
         if (pl.getStatus() == ParkingStatus.COMPLETED) {
             throw ApplicationException.conflict("PARKING_LOG_ALREADY_COMPLETED",
                     "parking log " + pl.getId() + " is already completed");

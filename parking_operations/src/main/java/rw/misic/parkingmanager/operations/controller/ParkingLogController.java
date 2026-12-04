@@ -2,18 +2,20 @@ package rw.misic.parkingmanager.operations.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
-import rw.misic.parkingmanager.operations.models.common.ParkOutRequest;
-import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.identity.security.RequiresValidToken;
+import rw.misic.parkingmanager.identity.security.TokenValidationInterceptor;
+import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
+import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.operations.service.common.ParkingLogService;
 import rw.misic.parkingmanager.utilities.api.ApiResponse;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
@@ -34,29 +36,36 @@ public class ParkingLogController {
     }
 
     @Operation(summary = "Park-in a vehicle",
-            description = "Creates an ONGOING log; if an active log for the same plate exists, creates "
-                    + "a VERIFICATION_REQUIRED log and raises a verification inspection on the existing one.")
+            description = "Creates an ONGOING log; if an active log for the same plate exists, creates " +
+                    "a VERIFICATION_REQUIRED log and raises a verification inspection on the existing one. " +
+                    "Session is resolved from the bearer token; never sent in the body.")
     @RequiresValidToken
     @PostMapping("/park-in")
     public ApiResponse<ParkingLog> parkIn(
             @RequestHeader Map<String, String> headers,
-            @Valid @RequestBody ParkInRequest request
+            @Valid @RequestBody ParkInRequest request,
+            HttpServletRequest http
     ) {
-        return ApiResponse.ok(service.parkIn(RequestBaseData.fromHeaders(headers), request));
+        String sid = (String) http.getAttribute(TokenValidationInterceptor.ATTR_SESSION_ID);
+        return ApiResponse.ok(service.parkIn(RequestBaseData.fromHeaders(headers), request, sid));
     }
 
     @Operation(summary = "Park-out a vehicle",
-            description = "Stamps park-out time and status=COMPLETED; the ChargeCalculationListener computes units + charges async.")
+            description = "PATCH on the parking log — stamps park-out time + COMPLETED. Session from token. " +
+                    "ChargeCalculationListener computes units + charges async after the response.")
     @RequiresValidToken
-    @PostMapping("/park-out")
+    @PatchMapping("/{parkingLogId}/park-out")
     public ApiResponse<ParkingLog> parkOut(
             @RequestHeader Map<String, String> headers,
-            @Valid @RequestBody ParkOutRequest request
+            @PathVariable String parkingLogId,
+            HttpServletRequest http
     ) {
-        return ApiResponse.ok(service.parkOut(RequestBaseData.fromHeaders(headers), request));
+        String sid = (String) http.getAttribute(TokenValidationInterceptor.ATTR_SESSION_ID);
+        return ApiResponse.ok(service.parkOut(RequestBaseData.fromHeaders(headers), parkingLogId, sid));
     }
 
     @Operation(summary = "Get a parking log by id")
+    @RequiresValidToken
     @GetMapping("/{id}")
     public ApiResponse<ParkingLog> getById(
             @RequestHeader Map<String, String> headers,
@@ -66,6 +75,7 @@ public class ParkingLogController {
     }
 
     @Operation(summary = "Filter parking logs")
+    @RequiresValidToken
     @PostMapping("/filter")
     public ApiResponse<PageResponse<ParkingLog>> filter(
             @RequestHeader Map<String, String> headers,

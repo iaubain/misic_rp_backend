@@ -1,7 +1,6 @@
 package rw.misic.parkingmanager.operations.service.common;
 
 import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
-import rw.misic.parkingmanager.operations.models.common.ParkOutRequest;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
 import rw.misic.parkingmanager.utilities.query.PageResponse;
@@ -9,9 +8,11 @@ import rw.misic.parkingmanager.utilities.service.RequestBaseData;
 
 public interface ParkingLogService {
 
-    ParkingLog parkIn(RequestBaseData ctx, ParkInRequest request);
+    /** {@code sessionId} comes from the caller's bearer token — never from the request body. */
+    ParkingLog parkIn(RequestBaseData ctx, ParkInRequest request, String sessionId);
 
-    ParkingLog parkOut(RequestBaseData ctx, ParkOutRequest request);
+    /** {@code sessionId} comes from the caller's bearer token. */
+    ParkingLog parkOut(RequestBaseData ctx, String parkingLogId, String sessionId);
 
     ParkingLog getById(RequestBaseData ctx, String id);
 

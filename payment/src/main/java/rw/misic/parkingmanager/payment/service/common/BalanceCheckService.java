@@ -63,8 +63,7 @@ public class BalanceCheckService {
         return new BalanceCheckResponse(
                 BalanceCheckType.VEHICLE, plate,
                 parseBalance(result.responseBody()),
-                new Date(),
-                result.responseBody());
+                new Date());
     }
 
     /**

@@ -3,14 +3,16 @@ package rw.misic.parkingmanager.operations.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingInspectionCall;
 import rw.misic.parkingmanager.identity.security.RequiresValidToken;
+import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingInspectionCall;
 import rw.misic.parkingmanager.operations.service.common.ParkingInspectionService;
 import rw.misic.parkingmanager.utilities.api.ApiResponse;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
@@ -30,27 +32,24 @@ public class ParkingInspectionController {
         this.service = service;
     }
 
-    @Operation(summary = "Confirm vehicle is still in parking (clears the inspection)")
+    @Operation(summary = "Respond to an inspection",
+            description = "isInParking=true marks the vehicle as still parked (clears the inspection). " +
+                    "isInParking=false signals the vehicle has left — the underlying parking log is auto-completed.")
     @RequiresValidToken
-    @PostMapping("/{id}/still-in-parking")
-    public ApiResponse<ParkingInspectionCall> stillInParking(
+    @PatchMapping
+    public ApiResponse<ParkingInspectionCall> respond(
             @RequestHeader Map<String, String> headers,
-            @PathVariable String id
+            @RequestParam("id") String id,
+            @RequestParam("isInParking") boolean isInParking
     ) {
-        return ApiResponse.ok(service.stillInParking(RequestBaseData.fromHeaders(headers), id));
-    }
-
-    @Operation(summary = "Confirm vehicle has left (triggers park-out on the underlying log)")
-    @RequiresValidToken
-    @PostMapping("/{id}/out-of-parking")
-    public ApiResponse<ParkingInspectionCall> outOfParking(
-            @RequestHeader Map<String, String> headers,
-            @PathVariable String id
-    ) {
-        return ApiResponse.ok(service.outOfParking(RequestBaseData.fromHeaders(headers), id));
+        RequestBaseData ctx = RequestBaseData.fromHeaders(headers);
+        return ApiResponse.ok(isInParking
+                ? service.stillInParking(ctx, id)
+                : service.outOfParking(ctx, id));
     }
 
     @Operation(summary = "Get an inspection by id")
+    @RequiresValidToken
     @GetMapping("/{id}")
     public ApiResponse<ParkingInspectionCall> getById(
             @RequestHeader Map<String, String> headers,
@@ -60,6 +59,7 @@ public class ParkingInspectionController {
     }
 
     @Operation(summary = "Filter inspections")
+    @RequiresValidToken
     @PostMapping("/filter")
     public ApiResponse<PageResponse<ParkingInspectionCall>> filter(
             @RequestHeader Map<String, String> headers,
