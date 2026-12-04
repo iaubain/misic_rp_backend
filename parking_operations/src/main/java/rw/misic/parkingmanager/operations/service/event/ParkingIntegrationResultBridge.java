@@ -92,14 +92,16 @@ public class ParkingIntegrationResultBridge implements DomainEventHandler<Integr
     }
 
     /**
-     * Upstream debt response is a raw text like {@code "-1320.0"} (negative = owed).
-     * We store the absolute amount owed; zero / positive reply means no debt.
+     * Upstream debt response is a raw text like {@code "-1320.0"} (negative = debt owed,
+     * positive = credit / savings the vehicle has with the parking system). We preserve the
+     * sign so downstream consumers — specifically {@code payableAmount} computation on
+     * park-out and the pre-payment guard in {@code PaymentInitiator} — know which side of
+     * zero the vehicle is on.
      */
     private static BigDecimal parseBalance(String body) {
         if (body == null || body.isBlank()) return BigDecimal.ZERO;
         try {
-            BigDecimal raw = new BigDecimal(body.trim());
-            return raw.signum() < 0 ? raw.abs() : BigDecimal.ZERO;
+            return new BigDecimal(body.trim());
         } catch (NumberFormatException ex) {
             return null;
         }

@@ -244,7 +244,8 @@ Close a parking log. Charges are calculated synchronously and already present in
     "parkUnitSpent": 2,
     "parkingCharges": 400.00,
     "parkingChargeId": "<ticket uuid>",
-    "existingBalance": 1960.00,
+    "existingBalance": -1560.00,
+    "payableAmount": 1960.00,
     "billingRecorded": false,
     "billingRetryCount": 0,
     "nextInspectionDue": "...",
@@ -253,6 +254,17 @@ Close a parking log. Charges are calculated synchronously and already present in
   }
 }
 ```
+
+**Important fields**:
+- `existingBalance` — **signed**. Negative means the vehicle owes that amount from prior
+  stays; positive means it has credit / savings with the parking system; zero / null means
+  nothing on record.
+- `payableAmount` — server-computed total the customer should pay to settle the current
+  stay. `payableAmount = max(0, parkingCharges - existingBalance)`. Both signs of
+  `existingBalance` fold naturally: for debt (negative) the subtraction becomes addition
+  of the absolute debt; for credit (positive) the amount is reduced and clamps at zero.
+  Always a non-negative number. **Use this as the default amount to display on the
+  "pay now" screen.**
 
 Sensitive fields (`userId`, `createdBy`, `updatedBy`, `session.sessionTokens`,
 `session.sessionSecret`, `session.firebaseToken`) are **omitted from every entity response** —
@@ -407,7 +419,19 @@ the row flips later via webhook / check-status / recon).
 | 400 | `VALIDATION_FAILED` | per-field errors in `errors[]` |
 | 400 | `PAYMENT_METHOD_UNKNOWN` | `methodName` not in catalog |
 | 400 | `PAYMENT_METHOD_DISABLED` | method exists but disabled |
+| 400 | `PAYMENT_AMOUNT_INVALID` | `amount` missing or ≤ 0 |
 | 401 | `PAYMENT_SESSION_REQUIRED` / `_INVALID` / `_INACTIVE` | session problem |
+
+**Payment-cap errors** (only when the ops config has `prepayment-enabled=false` — the current default)
+
+| HTTP | code | meaning | mobile action |
+|---:|---|---|---|
+| 400 | `PAYMENT_OVERPAYMENT_NOT_ALLOWED` | amount exceeds the computed cap. Two shapes:<br>• **parking-log flow** → amount > `parkingLog.payableAmount`<br>• **casual flow** → amount > vehicle's outstanding debt, OR vehicle has credit/clean account | re-prompt with the capped amount or display the `message` verbatim |
+| 400 | `PAYMENT_PARKING_LOG_UNKNOWN` | sent `parkingLogId` doesn't match a row | re-select the parking log or reload |
+| 409 | `PAYMENT_DUES_UNAVAILABLE` | can't reach the upstream debt service right now (casual flow only) | tell the user to retry in a moment |
+
+> The server-side flag is `payment.prepayment-enabled` (env: `PAYMENT_PREPAYMENT_ENABLED`).
+> When `true`, the cap check is bypassed entirely and any positive amount is accepted.
 
 ### 3.2 `GET /api/v1/payment/transaction/{id}` 🔒
 
@@ -478,7 +502,12 @@ Sync balance lookup. Any authenticated user; no role filter.
 }
 ```
 
-`balance` is always ≥ 0 (absolute amount owed). Server retries upstream 12× before giving up.
+`balance` is **signed**:
+- **Negative** → the vehicle owes that amount (e.g. `-1960.00` means "owes 1,960 RWF"). Display in red / "amount due".
+- **Positive** → the vehicle has credit / savings with the parking system. Display in green / "available credit".
+- **Zero** → nothing on record.
+
+Server retries upstream 12× before giving up on an outage.
 
 **Errors**
 

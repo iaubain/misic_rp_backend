@@ -436,8 +436,31 @@ Two templates hit `/payments/paymentTransactions`:
 
 ### 6.7 Balance + charge list (field worker tooling)
 
-- `GET /payment/checkBalance?type=vehicle&account={plate}` — sync; calls `misic-get-vehicle-debt`; returns `{type, account, balance, checkedAt}` (absolute debt, sign-normalised). Type is an enum so new kinds (bank, wallet, aggregator) plug in on the service side without reshaping the API.
+- `GET /payment/checkBalance?type=vehicle&account={plate}` — sync; calls `misic-get-vehicle-debt`; returns `{type, account, balance, checkedAt}` where **`balance` is signed** (negative = debt, positive = credit, zero = clean). Type is an enum so new kinds (bank, wallet, aggregator) plug in on the service side without reshaping the API.
 - `GET /payment/chargeTransactions` — pass-through to `misic-payment-recon`. Default date window: yesterday 00:00 → today 23:59:59. Role-4 forced to self. Mobile uses this for the "confirmed from ledger" view that complements our local-view dashboard.
+
+### 6.8 Payment-cap enforcement (prepayment flag)
+
+`PaymentProperties.prepaymentEnabled` (env: `PAYMENT_PREPAYMENT_ENABLED`, default `false`)
+guards against over-payment. When `true` the guard is skipped — any positive amount is
+accepted. When `false` (production default), `PaymentInitiator.enforcePaymentCap` runs
+after context resolution and before persisting the transaction:
+
+- **Parking-log flow** (form carries `parkingLogId`): loads the `ParkingLog`, reads its
+  computed `payableAmount` getter (`max(0, parkingCharges - existingBalance)`), rejects
+  `amount > payableAmount` with `PAYMENT_OVERPAYMENT_NOT_ALLOWED`.
+- **Casual flow** (no `parkingLogId`): calls `BalanceCheckService` synchronously for the
+  plate on `destinationRef`. Reads the signed upstream balance:
+  - negative (debt) → `amount ≤ |balance|` or rejected with `PAYMENT_OVERPAYMENT_NOT_ALLOWED`;
+  - zero / positive (clean / credit) → rejected with the same code.
+
+Upstream debt lookup failures are pessimistic — the guard refuses with
+`PAYMENT_DUES_UNAVAILABLE` rather than fall back to permissive. The caller retries when
+upstream recovers. Zero-amount submissions are rejected up-front with `PAYMENT_AMOUNT_INVALID`.
+
+The `payableAmount` field itself is a `@Transient` computed getter on `ParkingLog` (not
+persisted; recomputed on each serialisation). The sign-preserving change on
+`existingBalance` + this getter are the two moving parts that make the whole scheme work.
 
 ---
 

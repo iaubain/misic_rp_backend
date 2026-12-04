@@ -67,15 +67,14 @@ public class BalanceCheckService {
     }
 
     /**
-     * Upstream debt response is a bare numeric string (e.g. {@code "-1320.0"}) — negative
-     * means debt owed. Store/return the absolute amount; non-numeric responses degrade to
-     * zero so the API never 500s on an upstream quirk.
+     * Upstream debt response is a bare numeric string (e.g. {@code "-1320.0"}). We preserve the
+     * sign so the mobile can distinguish "owes 1320" (negative) from "has 500 in credit"
+     * (positive). Non-numeric responses degrade to zero so the API never 500s on an upstream quirk.
      */
     static BigDecimal parseBalance(String body) {
         if (body == null || body.isBlank()) return BigDecimal.ZERO;
         try {
-            BigDecimal raw = new BigDecimal(body.trim());
-            return raw.signum() < 0 ? raw.abs() : BigDecimal.ZERO;
+            return new BigDecimal(body.trim());
         } catch (NumberFormatException ex) {
             return BigDecimal.ZERO;
         }

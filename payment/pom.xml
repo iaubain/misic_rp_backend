@@ -62,5 +62,13 @@
             <groupId>rw.misic</groupId>
             <artifactId>payment-util</artifactId>
         </dependency>
+        <!--
+          Payment validation needs to look up a parking log by id (parking-driven payment flow).
+          One-way coupling — parking_operations does not depend on payment.
+        -->
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>parking_operations</artifactId>
+        </dependency>
     </dependencies>
 </project>

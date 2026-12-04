@@ -9,6 +9,11 @@ import rw.misic.parkingmanager.identity_util.IdentityUtil;
 import rw.misic.parkingmanager.identity_util.SessionLite;
 import rw.misic.parkingmanager.integration_util.IntegrationCallResult;
 import rw.misic.parkingmanager.integration_util.IntegrationUtil;
+import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
+import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
+import rw.misic.parkingmanager.payment.config.PaymentProperties;
+import rw.misic.parkingmanager.payment.models.common.BalanceCheckResponse;
+import rw.misic.parkingmanager.payment.models.common.BalanceCheckType;
 import rw.misic.parkingmanager.payment.models.common.InitiatePaymentRequest;
 import rw.misic.parkingmanager.payment.models.common.PaymentStatus;
 import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentMethod;
@@ -43,19 +48,28 @@ public class PaymentInitiator {
     private final ContextResolver resolver;
     private final IdentityUtil identity;
     private final IntegrationUtil integration;
+    private final ParkingLogReadRepository parkingLogRepo;
+    private final BalanceCheckService balanceCheckService;
+    private final PaymentProperties props;
 
     public PaymentInitiator(PaymentMethodReadRepository methodRepo,
                             PaymentTransactionWriteRepository txnRepo,
                             FormConfigValidator validator,
                             ContextResolver resolver,
                             IdentityUtil identity,
-                            IntegrationUtil integration) {
+                            IntegrationUtil integration,
+                            ParkingLogReadRepository parkingLogRepo,
+                            BalanceCheckService balanceCheckService,
+                            PaymentProperties props) {
         this.methodRepo = methodRepo;
         this.txnRepo = txnRepo;
         this.validator = validator;
         this.resolver = resolver;
         this.identity = identity;
         this.integration = integration;
+        this.parkingLogRepo = parkingLogRepo;
+        this.balanceCheckService = balanceCheckService;
+        this.props = props;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW,
@@ -92,6 +106,11 @@ public class PaymentInitiator {
 
         BigDecimal amount = getAmount(context);
         String destinationRef = pickDestination(context);
+
+        // Payment-total validation — only kicks in when prepayment is disallowed. Two shapes:
+        //  - parking-log flow (form.parkingLogId present) — compare amount to the log's payableAmount
+        //  - casual flow (no parkingLogId) — fetch upstream dues and apply sign rules
+        enforcePaymentCap(context, amount, destinationRef);
 
         PaymentTransaction txn = new PaymentTransaction();
         txn.setId(txnId);
@@ -206,4 +225,86 @@ public class PaymentInitiator {
     }
 
     private static String stringOrNull(Object o) { return o == null ? null : String.valueOf(o); }
+
+    /* -------------------- payment-cap validation -------------------- */
+
+    /**
+     * Guard against over-payment when the ops config disallows prepayment. Two code paths:
+     *
+     * <ol>
+     *   <li><b>Parking-log driven</b> — the form carries a {@code parkingLogId}. We fetch the
+     *     row, use its {@code payableAmount} (computed from {@code parkingCharges} and
+     *     {@code existingBalance}) and reject amounts over that.</li>
+     *   <li><b>Casual / ad-hoc</b> — no parking log in play. We ask upstream for the vehicle's
+     *     current dues (signed):
+     *     <ul>
+     *       <li>negative → vehicle owes {@code |dues|}; accept {@code amount ≤ |dues|}</li>
+     *       <li>positive or zero → vehicle has credit or clean account → refuse any payment</li>
+     *     </ul>
+     *   </li>
+     * </ol>
+     *
+     * Flipping {@code payment.prepayment-enabled = true} skips the whole method.
+     */
+    private void enforcePaymentCap(Map<String, Object> context, BigDecimal amount, String destinationRef) {
+        if (props.isPrepaymentEnabled()) return;
+        if (amount == null || amount.signum() <= 0) {
+            throw ApplicationException.badRequest("PAYMENT_AMOUNT_INVALID",
+                    "payment amount must be a positive number");
+        }
+
+        Object parkingLogIdRaw = context.get("parkingLogId");
+        String parkingLogId = parkingLogIdRaw == null ? null : String.valueOf(parkingLogIdRaw).trim();
+        if (parkingLogId != null && !parkingLogId.isBlank()) {
+            enforceAgainstParkingLog(parkingLogId, amount);
+        } else {
+            enforceAgainstUpstreamDues(destinationRef, amount);
+        }
+    }
+
+    private void enforceAgainstParkingLog(String parkingLogId, BigDecimal amount) {
+        ParkingLog pl = parkingLogRepo.findById(parkingLogId).orElseThrow(() ->
+                ApplicationException.badRequest("PAYMENT_PARKING_LOG_UNKNOWN",
+                        "parking log " + parkingLogId + " not found"));
+        BigDecimal payable = pl.getPayableAmount();
+        if (payable.signum() == 0) {
+            throw ApplicationException.badRequest("PAYMENT_OVERPAYMENT_NOT_ALLOWED",
+                    "parking log " + parkingLogId + " has nothing left to pay; prepayment is disabled");
+        }
+        if (amount.compareTo(payable) > 0) {
+            throw ApplicationException.badRequest("PAYMENT_OVERPAYMENT_NOT_ALLOWED",
+                    "amount " + amount + " exceeds payable " + payable + " on parking log " + parkingLogId +
+                            "; prepayment is disabled");
+        }
+    }
+
+    private void enforceAgainstUpstreamDues(String destinationRef, BigDecimal amount) {
+        if (destinationRef == null || destinationRef.isBlank()) {
+            // No plate to check against — accept (CASH without parkingLogId AND without plate is
+            // an operator correction, not a customer payment).
+            return;
+        }
+        BalanceCheckResponse res;
+        try {
+            res = balanceCheckService.check(BalanceCheckType.VEHICLE, destinationRef);
+        } catch (ApplicationException ex) {
+            // Upstream debt service failed; keep the check pessimistic — refuse rather than
+            // risk accepting an over-payment during a partial outage.
+            log.warn("payment cap: upstream dues check for {} failed: {} — refusing", destinationRef, ex.getCode());
+            throw ApplicationException.conflict("PAYMENT_DUES_UNAVAILABLE",
+                    "cannot verify vehicle dues right now; try again shortly");
+        }
+        BigDecimal signedBalance = res.balance();
+        if (signedBalance == null || signedBalance.signum() >= 0) {
+            // Zero or credit — vehicle has nothing to clear, so any payment would be prepayment.
+            throw ApplicationException.badRequest("PAYMENT_OVERPAYMENT_NOT_ALLOWED",
+                    "vehicle " + destinationRef + " has no outstanding dues; prepayment is disabled");
+        }
+        BigDecimal debt = signedBalance.abs();
+        if (amount.compareTo(debt) > 0) {
+            throw ApplicationException.badRequest("PAYMENT_OVERPAYMENT_NOT_ALLOWED",
+                    "amount " + amount + " exceeds outstanding dues " + debt +
+                            " for vehicle " + destinationRef + "; prepayment is disabled");
+        }
+    }
 }

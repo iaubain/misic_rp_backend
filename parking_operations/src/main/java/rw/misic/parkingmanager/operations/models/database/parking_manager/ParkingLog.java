@@ -1,5 +1,6 @@
 package rw.misic.parkingmanager.operations.models.database.parking_manager;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -10,6 +11,7 @@ import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -108,4 +110,26 @@ public class ParkingLog extends BaseEntity {
 
     @Column(name = "billing_retry_count", nullable = false)
     private int billingRetryCount = 0;
+
+    /**
+     * How much the vehicle owes right now, combining the current stay with any pre-existing
+     * balance on its account. Lives on the response only (never persisted); recomputed from
+     * {@link #existingBalance} and {@link #parkingCharges} on each serialisation.
+     *
+     * <p>{@code existingBalance} is signed per upstream convention:
+     * <ul>
+     *   <li>Negative → the vehicle owes that amount. {@code payableAmount = charges + |balance|}.</li>
+     *   <li>Positive → the vehicle has credit / savings. {@code payableAmount = max(0, charges - balance)}.</li>
+     *   <li>Null / zero → {@code payableAmount = charges}.</li>
+     * </ul>
+     * Both nulls are treated as zero so the field is always a non-negative {@code BigDecimal}.
+     */
+    @Transient
+    @JsonProperty(value = "payableAmount", access = JsonProperty.Access.READ_ONLY)
+    public BigDecimal getPayableAmount() {
+        BigDecimal bal = existingBalance == null ? BigDecimal.ZERO : existingBalance;
+        BigDecimal charges = parkingCharges == null ? BigDecimal.ZERO : parkingCharges;
+        BigDecimal payable = charges.subtract(bal);  // works for both signs of bal
+        return payable.signum() < 0 ? BigDecimal.ZERO : payable;
+    }
 }
