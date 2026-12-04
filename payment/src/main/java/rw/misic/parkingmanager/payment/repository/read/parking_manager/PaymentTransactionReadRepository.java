@@ -12,10 +12,15 @@ import rw.misic.parkingmanager.utilities.repository.ReadOnlyRepository;
 import java.math.BigDecimal;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface PaymentTransactionReadRepository
         extends ReadOnlyRepository<PaymentTransaction, String>, FilterableRepository<PaymentTransaction> {
+
+    /** Dedup lookup — one payment intent per (userId, methodName, clientReference) tuple. */
+    Optional<PaymentTransaction> findFirstByUserIdAndMethodNameAndClientReference(
+            String userId, String methodName, String clientReference);
 
     /** PENDING_UPSTREAM transactions whose next check-status tick is due. */
     @Query("""

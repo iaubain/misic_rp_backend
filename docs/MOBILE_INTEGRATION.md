@@ -220,6 +220,7 @@ Status values you'll see:
 | 400 | `PLATE_INVALID` | plate is empty after sanitisation |
 | 400 | `PLATE_COUNTRY_UNKNOWN` | country code has no pattern catalog |
 | 400 | `PLATE_PATTERN_MISMATCH` | plate doesn't match any regex for that country |
+| 409 | `PARKING_LOG_ALREADY_ACTIVE` | **the same conductor already has an ONGOING log for this plate** — double-tap guard. Message carries the existing log id; mobile should load that row, not retry. |
 
 ### 2.2 `PATCH /api/v1/parkingManager/parking/{parkingLogId}/park-out` 🔒
 
@@ -300,6 +301,23 @@ Standard fetch + filter.
 
 ## 3. Payments
 
+### 3.0 `GET /api/v1/payment/config`
+
+**Public — no token required.** Mobile reads this at app start to shape its UI.
+
+**Success — 200**
+
+```json
+{
+  "success": true,
+  "data": { "prepaymentEnabled": false }
+}
+```
+
+Use `prepaymentEnabled` to decide whether to let the user type an amount above the
+computed `payableAmount` / shown dues — when `false` the backend will reject anything over
+the cap with `PAYMENT_OVERPAYMENT_NOT_ALLOWED`.
+
 ### 3.1 `POST /api/v1/payment/transaction` 🔒
 
 Initiate a payment. The form body shape depends on the method's `form_config` (fetched at
@@ -312,9 +330,23 @@ the row flips later via webhook / check-status / recon).
 ```json
 {
   "methodName": "CASH_FIELD" | "MOMO_MTN" | "MOMO_AIRTEL",
+  "clientReference": "5f9d4b2e-9a3c-4ab0-bc87-18e1cfb93d46",
   "form": { /* per-method fields; see below */ }
 }
 ```
+
+`clientReference` is **required** on every payment. Generate a UUID once **per intent**
+on the mobile and **reuse it on every retry** of the same intent. The server dedupes on
+`(userId, methodName, clientReference)`:
+
+- First call with a given tuple → creates the payment as normal.
+- Any subsequent call with the same tuple → **409 `PAYMENT_DUPLICATE_REQUEST`** with the
+  original transaction id in the message. The mobile should re-fetch it via
+  `GET /payment/transaction/{id}` and show that row, not retry.
+
+This protects against button mashing AND against network-retry double-charges. A new
+intent (e.g. user cancels and starts over, or pays again with a different amount) means
+a new UUID.
 
 #### CASH — `methodName: "CASH_FIELD"`
 
@@ -416,10 +448,12 @@ the row flips later via webhook / check-status / recon).
 
 | HTTP | code | meaning |
 |---:|---|---|
-| 400 | `VALIDATION_FAILED` | per-field errors in `errors[]` |
+| 400 | `VALIDATION_FAILED` | per-field errors in `errors[]` (incl. missing `clientReference`) |
 | 400 | `PAYMENT_METHOD_UNKNOWN` | `methodName` not in catalog |
 | 400 | `PAYMENT_METHOD_DISABLED` | method exists but disabled |
 | 400 | `PAYMENT_AMOUNT_INVALID` | `amount` missing or ≤ 0 |
+| 400 | `PAYMENT_CLIENT_REFERENCE_REQUIRED` | `clientReference` missing / blank |
+| 409 | `PAYMENT_DUPLICATE_REQUEST` | **same `(userId, methodName, clientReference)` tuple already exists**. Message carries the existing `payment.id`. Mobile: `GET /payment/transaction/{id}` to recover state, don't retry. |
 | 401 | `PAYMENT_SESSION_REQUIRED` / `_INVALID` / `_INACTIVE` | session problem |
 
 **Payment-cap errors** (only when the ops config has `prepayment-enabled=false` — the current default)

@@ -19,6 +19,7 @@ import rw.misic.parkingmanager.payment.models.common.PaymentStatus;
 import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentMethod;
 import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentTransaction;
 import rw.misic.parkingmanager.payment.repository.read.parking_manager.PaymentMethodReadRepository;
+import rw.misic.parkingmanager.payment.repository.read.parking_manager.PaymentTransactionReadRepository;
 import rw.misic.parkingmanager.payment.repository.write.parking_manager.PaymentTransactionWriteRepository;
 import rw.misic.parkingmanager.payment.service.resolver.ContextResolver;
 import rw.misic.parkingmanager.payment.service.resolver.FormConfigValidator;
@@ -43,6 +44,7 @@ public class PaymentInitiator {
     private static final Logger log = LoggerFactory.getLogger(PaymentInitiator.class);
 
     private final PaymentMethodReadRepository methodRepo;
+    private final PaymentTransactionReadRepository txnReadRepo;
     private final PaymentTransactionWriteRepository txnRepo;
     private final FormConfigValidator validator;
     private final ContextResolver resolver;
@@ -53,6 +55,7 @@ public class PaymentInitiator {
     private final PaymentProperties props;
 
     public PaymentInitiator(PaymentMethodReadRepository methodRepo,
+                            PaymentTransactionReadRepository txnReadRepo,
                             PaymentTransactionWriteRepository txnRepo,
                             FormConfigValidator validator,
                             ContextResolver resolver,
@@ -62,6 +65,7 @@ public class PaymentInitiator {
                             BalanceCheckService balanceCheckService,
                             PaymentProperties props) {
         this.methodRepo = methodRepo;
+        this.txnReadRepo = txnReadRepo;
         this.txnRepo = txnRepo;
         this.validator = validator;
         this.resolver = resolver;
@@ -97,6 +101,22 @@ public class PaymentInitiator {
                     "session " + callerSessionId + " is inactive");
         }
 
+        // Dedup guard — reject any second attempt for the same (userId, methodName,
+        // clientReference) tuple. Blocks double-taps + silent mobile retries before we do
+        // any expensive work (form validation, context resolution, upstream call).
+        String clientReference = request.clientReference() == null ? null : request.clientReference().trim();
+        if (clientReference == null || clientReference.isBlank()) {
+            throw ApplicationException.badRequest("PAYMENT_CLIENT_REFERENCE_REQUIRED",
+                    "clientReference is required — generate a UUID per intent and reuse on retry");
+        }
+        txnReadRepo.findFirstByUserIdAndMethodNameAndClientReference(
+                session.userId(), method.getName(), clientReference)
+                .ifPresent(prior -> {
+                    throw new ApplicationException(409, "PAYMENT_DUPLICATE_REQUEST",
+                            "payment " + prior.getId() + " already exists for this clientReference; " +
+                                    "re-fetch it with GET /payment/transaction/" + prior.getId());
+                });
+
         validator.validate(method.getFormConfig(), request.form());
 
         // Pre-generate the transaction id so the resolver can surface it as TXN_ID / FORM_OR_AUTO
@@ -114,6 +134,7 @@ public class PaymentInitiator {
 
         PaymentTransaction txn = new PaymentTransaction();
         txn.setId(txnId);
+        txn.setClientReference(clientReference);
         txn.setMethodName(method.getName());
         txn.setKind(method.getKind());
         txn.setAmount(amount);

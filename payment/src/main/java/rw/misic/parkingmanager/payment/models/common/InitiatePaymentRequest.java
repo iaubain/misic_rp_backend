@@ -14,6 +14,14 @@ public record InitiatePaymentRequest(
         @Schema(example = "CASH_FIELD", description = "PaymentMethod.name from /payment/method/filter")
         String methodName,
 
+        @NotBlank(message = "clientReference is required")
+        @Schema(example = "5f9d4b2e-9a3c-4ab0-bc87-18e1cfb93d46",
+                description = "Client-generated id for this payment intent. Reuse the same value if the " +
+                        "mobile needs to retry (network blip, user double-tap); the server dedupes on " +
+                        "(userId, methodName, clientReference) and rejects the second request with " +
+                        "PAYMENT_DUPLICATE_REQUEST.")
+        String clientReference,
+
         @Schema(description = "User-submitted key/value pairs; validated against the method's form_config. " +
                 "Include `parkingLogId` when the payment is being made against an existing parking log " +
                 "(park-out receipt, history-screen top-up, customer returning to clear dues); omit it for " +

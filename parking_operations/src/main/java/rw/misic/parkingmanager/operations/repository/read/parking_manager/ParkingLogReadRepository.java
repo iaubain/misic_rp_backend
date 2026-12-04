@@ -17,6 +17,14 @@ public interface ParkingLogReadRepository
 
     Optional<ParkingLog> findFirstByVehicleNumberPlateAndStatusOrderByParkInTimeDesc(String plate, ParkingStatus status);
 
+    /**
+     * Same-user duplicate guard — a conductor hitting park-in twice for the same plate should
+     * find their own ONGOING row and get rejected, rather than landing a second
+     * VERIFICATION_REQUIRED row and firing a verification inspection on themselves.
+     */
+    Optional<ParkingLog> findFirstByVehicleNumberPlateAndCreatedByAndStatusOrderByParkInTimeDesc(
+            String plate, String createdBy, ParkingStatus status);
+
     /** Due for inspection: ONGOING logs whose next_inspection_due is in the past. Limited to {@code pageSize} rows. */
     @Query("""
             select pl from ParkingLog pl

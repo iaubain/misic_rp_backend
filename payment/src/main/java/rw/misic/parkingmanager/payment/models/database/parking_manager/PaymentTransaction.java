@@ -29,7 +29,10 @@ import java.util.Date;
                 @Index(name = "ix_payment_transactions_status_created", columnList = "status, created_date"),
                 @Index(name = "ix_payment_transactions_user", columnList = "user_id"),
                 @Index(name = "ix_payment_transactions_destination", columnList = "destination_ref"),
-                @Index(name = "ix_payment_transactions_next_check", columnList = "status, next_check_status_at")
+                @Index(name = "ix_payment_transactions_next_check", columnList = "status, next_check_status_at"),
+                // Dedup lookup — (user_id, method_name, client_reference) — see PaymentInitiator.
+                @Index(name = "ix_payment_transactions_dedup",
+                        columnList = "user_id, method_name, client_reference")
         }
 )
 @Getter
@@ -57,6 +60,14 @@ public class PaymentTransaction extends BaseEntity {
     @Column(name = "user_id", length = 120)
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String userId;
+
+    /**
+     * Client-generated id for the payment intent — reused on every retry of the same intent
+     * by the mobile. The initiator dedupes on {@code (userId, methodName, clientReference)}
+     * so double-taps / network retries don't create a second row or fire a second upstream call.
+     */
+    @Column(name = "client_reference", length = 120)
+    private String clientReference;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)

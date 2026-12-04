@@ -439,6 +439,30 @@ Two templates hit `/payments/paymentTransactions`:
 - `GET /payment/checkBalance?type=vehicle&account={plate}` — sync; calls `misic-get-vehicle-debt`; returns `{type, account, balance, checkedAt}` where **`balance` is signed** (negative = debt, positive = credit, zero = clean). Type is an enum so new kinds (bank, wallet, aggregator) plug in on the service side without reshaping the API.
 - `GET /payment/chargeTransactions` — pass-through to `misic-payment-recon`. Default date window: yesterday 00:00 → today 23:59:59. Role-4 forced to self. Mobile uses this for the "confirmed from ledger" view that complements our local-view dashboard.
 
+### 6.7b Payment idempotency (clientReference dedup)
+
+Every `POST /payment/transaction` requires a `clientReference` field — a UUID the mobile
+generates **once per intent** and reuses on every retry of that intent. The initiator
+dedupes on the composite `(userId, methodName, clientReference)`:
+
+- Unique → create the transaction, carry on.
+- Already seen → **409 `PAYMENT_DUPLICATE_REQUEST`** with the existing `payment.id` in
+  the message. The mobile loads the prior row via `GET /payment/transaction/{id}`
+  instead of retrying.
+
+The check runs BEFORE form validation + context resolution + the upstream call so a
+double-tap costs one DB lookup — no wasted upstream traffic, no duplicate PIN prompts to
+MoMo subscribers, no accidental double CASH debits. The dedup lookup is backed by
+`ix_payment_transactions_dedup` on `(user_id, method_name, client_reference)`.
+
+Different tuples → different intents → not deduped: re-using the same `clientReference`
+with a *different* method is allowed (it's a legitimately different payment, e.g. CASH
+after a MoMo PIN failed and the operator switched channel).
+
+Missing / blank `clientReference` → `400 PAYMENT_CLIENT_REFERENCE_REQUIRED` (framework
+validation). This is a hard requirement, not optional, so neither we nor the mobile can
+ever accidentally skip the guard.
+
 ### 6.8 Payment-cap enforcement (prepayment flag)
 
 `PaymentProperties.prepaymentEnabled` (env: `PAYMENT_PREPAYMENT_ENABLED`, default `false`)
@@ -535,6 +559,24 @@ the inspection-resolution path is safe.
 - `InspectionNotificationBridge` sends FCM push (`INSPECTION_CALL` template) carrying `data.type=INSPECTION_CALL` + `event_id` + `parking_log_id` + `vehicle_plate`.
 - User responds via one unified endpoint: `PATCH /api/v1/parkingManager/inspection?id={inspectionId}&isInParking=true|false` (no body). The controller routes to `stillInParking` (true) or `outOfParking` (false).
 - Or `InspectionTimeoutScheduler` catches rows past their `inspection_due` with no response → `TIMED_OUT` → `InspectionTimeoutListener` treats it as "out of parking" and auto-closes the log.
+
+### 7.3b Park-in idempotency (same-user double-tap)
+
+Before the cross-user duplicate-plate check (§7.4) runs, `ParkingLogServiceImpl.parkIn`
+looks for an ONGOING row that matches **both** the plate AND the current conductor's
+userId (`createdBy`):
+
+```java
+findFirstByVehicleNumberPlateAndCreatedByAndStatusOrderByParkInTimeDesc(plate, createdBy, ONGOING)
+```
+
+If present → `409 PARKING_LOG_ALREADY_ACTIVE`. The response carries the existing log id
+in the message so the mobile can load that row instead of retrying. This blocks the
+double-tap scenario cleanly without polluting the DB with spurious `VERIFICATION_REQUIRED`
+rows or firing verification inspections against the user's own freshly-parked vehicle.
+
+Cross-user duplicates (a different conductor trying to park a vehicle already parked by
+someone else) are *not* affected — they still fall into the verification flow below.
 
 ### 7.4 Duplicate-park verification
 
@@ -737,6 +779,7 @@ Idempotent on name / country-code; revive-soft-deleted when present.
 ### 10.6 Framework-level public endpoints (no auth)
 
 - `GET /api/v1/utilities/filterOperators` — static catalog from `FilterOperatorInfo.catalog()`. Returns `{name, label, valueShape, fieldShape}` per operator so the mobile filter-builder renders the right-hand-side input (NONE / SCALAR / LIST / PAIR) and validates the left-hand-side field shape (PLAIN dotted path vs `column.json.dot.path` for JSON_* operators). Lives in the application module (webmvc), not utilities (which has no web dep).
+- `GET /api/v1/payment/config` — reads `PaymentProperties.prepaymentEnabled` and returns `{prepaymentEnabled}`. The mobile uses this at app start to decide whether to allow the user to type an amount above the computed cap. Public because the flag itself is non-sensitive and the mobile needs it before auth to shape the login-screen's "upcoming payment" preview.
 
 ---
 

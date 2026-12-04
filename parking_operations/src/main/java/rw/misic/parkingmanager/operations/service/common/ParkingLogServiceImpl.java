@@ -90,6 +90,18 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         }
         validatePlateAgainstCountry(plate, request.countryCode());
 
+        // Same-user duplicate guard — reject a double-tap from the same conductor on the same
+        // plate. Checked BEFORE the cross-user plate-collision query so we don't accidentally
+        // trigger a VERIFICATION_REQUIRED row + inspection against the user's own ONGOING log.
+        Optional<ParkingLog> sameUserOngoing = readRepo
+                .findFirstByVehicleNumberPlateAndCreatedByAndStatusOrderByParkInTimeDesc(
+                        plate, session.getUserId(), ParkingStatus.ONGOING);
+        if (sameUserOngoing.isPresent()) {
+            throw ApplicationException.conflict("PARKING_LOG_ALREADY_ACTIVE",
+                    "you already have an ongoing parking log " + sameUserOngoing.get().getId() +
+                            " for plate " + plate);
+        }
+
         Optional<ParkingLog> existing = readRepo
                 .findFirstByVehicleNumberPlateAndStatusOrderByParkInTimeDesc(plate, ParkingStatus.ONGOING);
 
