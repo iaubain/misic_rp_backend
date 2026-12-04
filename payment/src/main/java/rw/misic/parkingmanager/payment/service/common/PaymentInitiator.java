@@ -247,11 +247,13 @@ public class PaymentInitiator {
      * Flipping {@code payment.prepayment-enabled = true} skips the whole method.
      */
     private void enforcePaymentCap(Map<String, Object> context, BigDecimal amount, String destinationRef) {
-        if (props.isPrepaymentEnabled()) return;
+        // Basic sanity always applies — zero / negative amounts are never valid regardless of
+        // the prepayment flag. Only the cap check (payable / dues) is config-gated.
         if (amount == null || amount.signum() <= 0) {
             throw ApplicationException.badRequest("PAYMENT_AMOUNT_INVALID",
                     "payment amount must be a positive number");
         }
+        if (props.isPrepaymentEnabled()) return;
 
         Object parkingLogIdRaw = context.get("parkingLogId");
         String parkingLogId = parkingLogIdRaw == null ? null : String.valueOf(parkingLogIdRaw).trim();
