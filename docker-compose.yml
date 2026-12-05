@@ -1,0 +1,61 @@
+# -----------------------------------------------------------------------------
+# docker-compose for ParkingManager
+#
+# The DB is NOT bundled here — it's whatever your `.env` points at. Locally the
+# app runs from the IDE against a native MariaDB; on the test server the app
+# container joins the external `misic-mariadb-11-8-net` network and talks to
+# `misic-mariadb-11-8:3306`.
+#
+# Env files, in load order (later keys win over earlier ones; missing files are
+# silently skipped):
+#   1. dev.env   — your local-dev values (gitignored)
+#   2. .env      — server values (gitignored, filled out by hand on the box)
+#
+# Usage (server):
+#   docker compose up -d
+#
+# All business knobs — DB URL/user/password, JWT key, template bases, feature
+# flags — live in those env files, not in this document.
+# -----------------------------------------------------------------------------
+
+services:
+  app:
+    image: parking-manager:0.0.1
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: parking-manager
+    restart: unless-stopped
+    env_file:
+      - path: dev.env
+        required: false
+      - path: .env
+        required: false
+    ports:
+      - "9099:9099"
+      - "9199:9199"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9199/management/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    # Resource guards — matches the Dockerfile's MaxRAMPercentage=75:
+    # cap at 1G so the heap resolves to ~768M. Bump on the real server once
+    # we've measured steady-state usage.
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.5"
+    networks:
+      - db-net
+
+# Join the MariaDB network the DBA has already stood up on the test server.
+# `external: true` means compose will NOT try to create it — the network must
+# exist beforehand. Locally, if you ever want to smoke the container, create
+# a stub: `docker network create misic-mariadb-11-8-net`.
+networks:
+  db-net:
+    name: misic-mariadb-11-8-net
+    external: true

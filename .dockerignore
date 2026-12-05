@@ -1,0 +1,39 @@
+# Build artefacts — pulled by the builder stage from a fresh mvnw package,
+# not from local target/ directories.
+**/target/
+**/*.class
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+
+# Local tooling / notes
+docs/
+*.md
+!README.md
+smoke*.sh
+*.log
+*.pid
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Never ship secrets into the image — they come from env/compose/orchestrator.
+dev.env
+*.env
+.env*
+!*.env.example
+
+# VCS
+.git/
+.gitignore
+.gitattributes
+
+# Docker meta
+Dockerfile
+.dockerignore
+docker-compose*.yml
