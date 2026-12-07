@@ -2,7 +2,7 @@
 # -----------------------------------------------------------------------------
 #  ParkingManager — multi-stage build
 #
-#  Stage 1 (builder): runs ./mvnw install to produce the app jar. Maven cache is
+#  Stage 1 (builder): runs mvn package to produce the app jar. Maven cache is
 #  mounted so repeat builds don't re-download the whole repo.
 #
 #  Stage 2 (runtime): slim JRE + tzdata (Africa/Kigali) + curl (debugging). JVM
@@ -13,13 +13,15 @@
 ############################
 # Stage 1 — builder
 ############################
-FROM eclipse-temurin:25-jdk AS builder
+# Use a base that already has Maven installed so cross-arch builds under QEMU
+# don't trip over the mvn-wrapper's tar-extract of a fresh Maven distribution
+# (qemu-user-static doesn't implement every syscall tar wants, intermittent
+# "Function not implemented" failures on arm64 hosts building amd64 images).
+FROM maven:3-eclipse-temurin-25 AS builder
 WORKDIR /src
 
-# Pre-copy the wrapper + poms first so Maven can hydrate the cache without
-# invalidating every source edit.
-COPY mvnw .
-COPY .mvn/ .mvn/
+# Pre-copy the poms first so Maven can hydrate the cache without invalidating
+# every source edit. We no longer need the wrapper — base image has `mvn`.
 COPY pom.xml .
 COPY utilities/pom.xml                utilities/
 COPY database/pom.xml                 database/
@@ -38,7 +40,7 @@ COPY payment/pom.xml                  payment/
 COPY application/pom.xml              application/
 
 RUN --mount=type=cache,target=/root/.m2 \
-    ./mvnw -q -B -DskipTests dependency:go-offline
+    mvn -q -B -DskipTests dependency:go-offline
 
 # Now bring the sources in and build.
 COPY utilities/src                utilities/src
@@ -58,7 +60,7 @@ COPY payment/src                  payment/src
 COPY application/src              application/src
 
 RUN --mount=type=cache,target=/root/.m2 \
-    ./mvnw -q -B -DskipTests package \
+    mvn -q -B -DskipTests package \
  && cp application/target/application-*.jar /src/app.jar \
  && java -Djarmode=tools -jar /src/app.jar extract --layers --destination /src/layers
 
