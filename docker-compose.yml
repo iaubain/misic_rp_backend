@@ -50,12 +50,23 @@ services:
           cpus: "1.5"
     networks:
       - db-net
+      - egress
 
-# Join the MariaDB network the DBA has already stood up on the test server.
-# `external: true` means compose will NOT try to create it — the network must
-# exist beforehand. Locally, if you ever want to smoke the container, create
-# a stub: `docker network create misic-mariadb-11-8-net`.
+# Two networks, two jobs:
+#   db-net  — the external MariaDB network. DNS gives us `misic-mariadb-11-8`.
+#             Shared with every other service on the DB stack, which is why we
+#             DO NOT touch its options (some of them disable masquerade so the
+#             DB container can't make arbitrary outbound calls).
+#   egress  — a throwaway bridge compose creates for us, with Docker's default
+#             options (masquerade ON). Gives the app a NIC whose outbound
+#             traffic SNATs to the host's primary interface — so calls to
+#             misichost1.galaxygroup.biz and anything else external route out
+#             normally.
 networks:
   db-net:
     name: misic-mariadb-11-8-net
     external: true
+  egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "true"

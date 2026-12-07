@@ -1,0 +1,151 @@
+# Reference copy of the Kong compose that lives at /opt/kong/docker-compose.yaml
+# on misicsrv03. Kept here so the deployment is reproducible from the repo.
+#
+# Changes vs. the original we found on the server (see docs/DEPLOYMENT.md §5):
+#   - dropped obsolete `version: '3.7'`
+#   - kong / db -> `restart: unless-stopped` so they survive a docker daemon restart
+#     (the original `on-failure` only kicks in on container crashes, not on graceful
+#     daemon stops — that's why Kong stayed down after we bounced docker).
+#   - migrations stay `on-failure` (oneshot; unless-stopped would loop them).
+#   - depends_on now uses `condition: service_healthy` so kong waits for pg to
+#     actually accept connections instead of busy-looping on the restart policy.
+#   - dropped every `deploy.restart_policy` block (Swarm-only, `docker compose up`
+#     ignores them; the `restart:` key already does the work).
+#   - `networks.kong_network` marked `external: true` to silence the warning
+#     about the pre-existing `kong_kong-net` network.
+
+volumes:
+  kong_data: {}
+  kong_prefix_vol:
+    driver_opts:
+     type: tmpfs
+     device: tmpfs
+  kong_tmp_vol:
+    driver_opts:
+     type: tmpfs
+     device: tmpfs
+
+networks:
+  kong-net:
+    external: true
+  master-network:
+  kong_network:
+    name: kong_kong-net
+    external: true
+
+services:
+  kong-migrations:
+    image: "${KONG_DOCKER_TAG:-kong:latest}"
+    command: kong migrations bootstrap
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_DATABASE: ${KONG_PG_DATABASE:-kong}
+      KONG_PG_HOST: db
+      KONG_PG_USER: ${KONG_PG_USER:-kong}
+      KONG_PG_PASSWORD_FILE: /run/secrets/kong_postgres_password
+    secrets:
+      - kong_postgres_password
+    networks:
+      - kong-net
+      - kong_network
+    # Oneshot: stays on-failure so a successful run doesn't trigger a restart loop.
+    restart: on-failure
+
+  kong-migrations-up:
+    image: "${KONG_DOCKER_TAG:-kong:latest}"
+    command: kong migrations up && kong migrations finish
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_DATABASE: ${KONG_PG_DATABASE:-kong}
+      KONG_PG_HOST: db
+      KONG_PG_USER: ${KONG_PG_USER:-kong}
+      KONG_PG_PASSWORD_FILE: /run/secrets/kong_postgres_password
+    secrets:
+      - kong_postgres_password
+    networks:
+      - kong-net
+      - kong_network
+    restart: on-failure
+
+  kong:
+    image: "${KONG_DOCKER_TAG:-kong:latest}"
+    user: "${KONG_USER:-kong}"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_PROXY_LISTEN: 0.0.0.0:8000, 0.0.0.0:443 ssl
+      KONG_ADMIN_LISTEN: "0.0.0.0:8001"
+      KONG_CASSANDRA_CONTACT_POINTS: db
+      KONG_DATABASE: postgres
+      KONG_PG_DATABASE: ${KONG_PG_DATABASE:-kong}
+      KONG_PG_HOST: db
+      KONG_PG_USER: ${KONG_PG_USER:-kong}
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_PG_PASSWORD_FILE: /run/secrets/kong_postgres_password
+      KONG_PREFIX: ${KONG_PREFIX:-/var/run/kong}
+    secrets:
+      - kong_postgres_password
+    networks:
+      - kong-net
+      - master-network
+      - kong_network
+    ports:
+      # CIS-5.13 note: the default 0.0.0.0 bind is intentional for a public API gateway.
+      - "${KONG_INBOUND_PROXY_LISTEN:-0.0.0.0}:8000:8000/tcp"
+      - "${KONG_INBOUND_SSL_PROXY_LISTEN:-0.0.0.0}:443:443/tcp"
+      - "0.0.0.0:20101:8001/tcp"
+      - "127.0.0.1:8444:8444/tcp"
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    # Long-running gateway: auto-recover from daemon restart too, not just container crash.
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - kong_prefix_vol:${KONG_PREFIX:-/var/run/kong}
+      - kong_tmp_vol:/tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "${KONG_CPU_LIMIT:-2}"
+          memory: ${KONG_MEMORY_LIMIT:-2g}
+    security_opt:
+      - no-new-privileges
+
+  db:
+    image: postgres:9.5
+    environment:
+      POSTGRES_DB: ${KONG_PG_DATABASE:-kong}
+      POSTGRES_USER: ${KONG_PG_USER:-kong}
+      POSTGRES_PASSWORD_FILE: /run/secrets/kong_postgres_password
+    secrets:
+      - kong_postgres_password
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${KONG_PG_USER:-kong}"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+    networks:
+      - kong-net
+      - kong_network
+    volumes:
+      - kong_data:/var/lib/postgresql/data
+
+secrets:
+  kong_postgres_password:
+    file: ./POSTGRES_PASSWORD
