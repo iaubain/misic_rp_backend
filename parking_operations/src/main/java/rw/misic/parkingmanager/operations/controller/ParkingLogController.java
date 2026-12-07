@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 import rw.misic.parkingmanager.identity.security.RequiresValidToken;
 import rw.misic.parkingmanager.identity.security.TokenValidationInterceptor;
 import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
-import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
+import rw.misic.parkingmanager.operations.models.common.ParkingLogDto;
 import rw.misic.parkingmanager.operations.service.common.ParkingLogService;
 import rw.misic.parkingmanager.utilities.api.ApiResponse;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
@@ -41,7 +41,7 @@ public class ParkingLogController {
                     "Session is resolved from the bearer token; never sent in the body.")
     @RequiresValidToken
     @PostMapping("/park-in")
-    public ApiResponse<ParkingLog> parkIn(
+    public ApiResponse<ParkingLogDto> parkIn(
             @RequestHeader Map<String, String> headers,
             @Valid @RequestBody ParkInRequest request,
             HttpServletRequest http
@@ -55,7 +55,7 @@ public class ParkingLogController {
                     "ChargeCalculationListener computes units + charges async after the response.")
     @RequiresValidToken
     @PatchMapping("/{parkingLogId}/park-out")
-    public ApiResponse<ParkingLog> parkOut(
+    public ApiResponse<ParkingLogDto> parkOut(
             @RequestHeader Map<String, String> headers,
             @PathVariable String parkingLogId,
             HttpServletRequest http
@@ -67,7 +67,7 @@ public class ParkingLogController {
     @Operation(summary = "Get a parking log by id")
     @RequiresValidToken
     @GetMapping("/{id}")
-    public ApiResponse<ParkingLog> getById(
+    public ApiResponse<ParkingLogDto> getById(
             @RequestHeader Map<String, String> headers,
             @PathVariable String id
     ) {
@@ -77,7 +77,7 @@ public class ParkingLogController {
     @Operation(summary = "Filter parking logs")
     @RequiresValidToken
     @PostMapping("/filter")
-    public ApiResponse<PageResponse<ParkingLog>> filter(
+    public ApiResponse<PageResponse<ParkingLogDto>> filter(
             @RequestHeader Map<String, String> headers,
             @RequestBody FilterRequest filter
     ) {

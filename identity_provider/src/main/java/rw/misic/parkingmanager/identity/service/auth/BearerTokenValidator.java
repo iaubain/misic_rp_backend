@@ -54,7 +54,11 @@ public class BearerTokenValidator implements TokenValidator {
                     "type '" + TYPE + "' does not match session's stored type '" + storedType + "'");
         }
 
-        String derivedSecret = UtilJwt.deriveSessionSecret(props.getJwtServerKey(), deviceId, sessionId);
+        // Mix the session salt (if present) into the derivation so pre-salt sessions still
+        // verify. New sessions always have a salt; old sessions issued before the field
+        // existed pass null and fall through to the original 2-input derivation.
+        String derivedSecret = UtilJwt.deriveSessionSecret(
+                props.getJwtServerKey(), deviceId, sessionId, session.getSessionSalt());
         if (!UtilJwt.verify(token, derivedSecret)) {
             throw ApplicationException.unauthorized("TOKEN_SIGNATURE_INVALID",
                     "signature did not match the secret derived from deviceId");

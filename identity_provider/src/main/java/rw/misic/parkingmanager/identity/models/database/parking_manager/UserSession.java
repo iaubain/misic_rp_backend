@@ -39,12 +39,24 @@ public class UserSession extends BaseEntity {
     private String username;
 
     /**
-     * Per-session HS256 signing secret, derived from device.id + sessionId at authentication time.
-     * Not exposed by the API; used by {@code UtilJwt.verify} when validating access tokens.
+     * Per-session HS256 signing secret, derived from device.id + sessionId + sessionSalt
+     * at authentication time. Not exposed by the API; used by {@code UtilJwt.verify} when
+     * validating access tokens.
      */
     @Column(name = "session_secret", length = 255)
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String sessionSecret;
+
+    /**
+     * Per-session random salt mixed into the signing-secret derivation. Generated fresh on
+     * every successful authenticate; never leaves the server (write-only on the API). Ensures
+     * that two sessions that happen to share device.id + sessionId (unlikely but possible if
+     * someone reuses ids) still get distinct signing secrets, and gives rotation value beyond
+     * the deterministic HMAC of the fixed server key.
+     */
+    @Column(name = "session_salt", length = 64)
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private String sessionSalt;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "deployment")

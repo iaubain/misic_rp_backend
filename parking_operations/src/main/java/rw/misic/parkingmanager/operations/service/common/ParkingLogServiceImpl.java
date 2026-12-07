@@ -12,6 +12,7 @@ import rw.misic.parkingmanager.identity.repository.read.parking_manager.UserSess
 import rw.misic.parkingmanager.identity.service.common.UserSessionLookupService;
 import rw.misic.parkingmanager.operations.config.ParkingOperationsProperties;
 import rw.misic.parkingmanager.operations.models.common.ParkInRequest;
+import rw.misic.parkingmanager.operations.models.common.ParkingLogDto;
 import rw.misic.parkingmanager.operations.models.common.ParkingStatus;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingDefaults;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
@@ -24,6 +25,10 @@ import rw.misic.parkingmanager.operations.service.event.ChargeCalculatedEvent;
 import rw.misic.parkingmanager.operations.service.event.DuplicateActiveParkDetectedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkInInitiatedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkOutInitiatedEvent;
+import rw.misic.parkingmanager.tariff.models.database.parking_manager.Tariff;
+import rw.misic.parkingmanager.tariff.models.database.parking_manager.VehicleType;
+import rw.misic.parkingmanager.tariff.repository.read.parking_manager.TariffReadRepository;
+import rw.misic.parkingmanager.tariff.repository.read.parking_manager.VehicleTypeReadRepository;
 import rw.misic.parkingmanager.utilities.UtilPlateSanitizer;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException;
@@ -52,6 +57,8 @@ public class ParkingLogServiceImpl implements ParkingLogService {
     private final UserSessionLookupService sessionLookup;
     private final PlatePatternReadRepository patternRepo;
     private final ParkingDefaultsReadRepository defaultsRepo;
+    private final VehicleTypeReadRepository vehicleTypeRepo;
+    private final TariffReadRepository tariffRepo;
     private final ChargeCalculator chargeCalculator;
     private final ApplicationEventPublisher events;
     private final ParkingOperationsProperties props;
@@ -63,6 +70,8 @@ public class ParkingLogServiceImpl implements ParkingLogService {
             UserSessionLookupService sessionLookup,
             PlatePatternReadRepository patternRepo,
             ParkingDefaultsReadRepository defaultsRepo,
+            VehicleTypeReadRepository vehicleTypeRepo,
+            TariffReadRepository tariffRepo,
             ChargeCalculator chargeCalculator,
             ApplicationEventPublisher events,
             ParkingOperationsProperties props
@@ -73,6 +82,8 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         this.sessionLookup = sessionLookup;
         this.patternRepo = patternRepo;
         this.defaultsRepo = defaultsRepo;
+        this.vehicleTypeRepo = vehicleTypeRepo;
+        this.tariffRepo = tariffRepo;
         this.chargeCalculator = chargeCalculator;
         this.events = events;
         this.props = props;
@@ -80,7 +91,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
 
     @Override
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
-    public ParkingLog parkIn(RequestBaseData ctx, ParkInRequest request, String sessionId) {
+    public ParkingLogDto parkIn(RequestBaseData ctx, ParkInRequest request, String sessionId) {
         UserSession session = requireSession(sessionId);
 
         String plate = UtilPlateSanitizer.sanitize(request.vehicleNumberPlate());
@@ -106,11 +117,13 @@ public class ParkingLogServiceImpl implements ParkingLogService {
                 .findFirstByVehicleNumberPlateAndStatusOrderByParkInTimeDesc(plate, ParkingStatus.ONGOING);
 
         String vehicleType = resolveVehicleType(request.vehicleType());
+        Tariff tariff = resolveTariffFor(vehicleType);
 
         Date now = new Date();
         ParkingLog entity = new ParkingLog();
         entity.setVehicleNumberPlate(plate);
         entity.setVehicleType(vehicleType);
+        entity.setVehicleTariffType(tariff);
         entity.setParkInSession(session);
         entity.setParkInTime(now);
         // stamp the ACTUAL userId so park-out authz (role 4 → own vehicles only) works
@@ -123,7 +136,7 @@ public class ParkingLogServiceImpl implements ParkingLogService {
                     existing.get().getId(), saved.getId(), plate));
             log.info("park-in[{}]: plate {} has active log {}, created VERIFICATION_REQUIRED {}",
                     saved.getId(), plate, existing.get().getId(), saved.getId());
-            return saved;
+            return ParkingLogDto.from(saved);
         }
 
         entity.setStatus(ParkingStatus.ONGOING);
@@ -132,12 +145,12 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         events.publishEvent(new ParkInInitiatedEvent(saved.getId(), vehicleType));
         log.info("park-in[{}]: plate {} ongoing, next inspection at {}",
                 saved.getId(), plate, saved.getNextInspectionDue());
-        return saved;
+        return ParkingLogDto.from(saved);
     }
 
     @Override
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
-    public ParkingLog parkOut(RequestBaseData ctx, String parkingLogId, String sessionId) {
+    public ParkingLogDto parkOut(RequestBaseData ctx, String parkingLogId, String sessionId) {
         UserSession session = requireSession(sessionId);
         // Load via writeRepo so the entity is attached to the current write TX — the sync
         // charge calculation below needs to initialize the lazy Tariff proxy.
@@ -179,23 +192,23 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         }
         log.info("park-out[{}]: plate {} parked out at {}, charges={}",
                 saved.getId(), saved.getVehicleNumberPlate(), saved.getParkOutTime(), saved.getParkingCharges());
-        return saved;
+        return ParkingLogDto.from(saved);
     }
 
     @Override
     @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
-    public ParkingLog getById(RequestBaseData ctx, String id) {
+    public ParkingLogDto getById(RequestBaseData ctx, String id) {
         ParkingLog pl = requireById(id);
         touchLazy(pl);
-        return pl;
+        return ParkingLogDto.from(pl);
     }
 
     @Override
     @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
-    public PageResponse<ParkingLog> filter(RequestBaseData ctx, FilterRequest filter) {
+    public PageResponse<ParkingLogDto> filter(RequestBaseData ctx, FilterRequest filter) {
         PageResponse<ParkingLog> page = readRepo.filter(filter);
         page.getContent().forEach(this::touchLazy);
-        return page;
+        return page.map(ParkingLogDto::from);
     }
 
     /**
@@ -210,6 +223,39 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         if (defaults == null) return "class_1";
         String fallback = defaults.getDefaultVehicleTypeName();
         return (fallback == null || fallback.isBlank()) ? "class_1" : fallback;
+    }
+
+    /**
+     * Look up the tariff row for a given vehicle type name, falling back to the default
+     * vehicle type's tariff when the requested one has none configured. Returns {@code null}
+     * only when even the fallback has no tariff — park-in stays allowed in that case and
+     * charges just resolve to zero (operator misconfig, not a mobile-blocker).
+     */
+    private Tariff resolveTariffFor(String vehicleTypeName) {
+        Tariff direct = findFirstTariffForTypeName(vehicleTypeName);
+        if (direct != null) return direct;
+
+        String fallbackName = resolveVehicleType(null); // defaults singleton → "class_1"
+        if (fallbackName.equals(vehicleTypeName)) {
+            log.warn("no tariff configured for default vehicle type '{}'; charges will be 0", vehicleTypeName);
+            return null;
+        }
+        Tariff fallback = findFirstTariffForTypeName(fallbackName);
+        if (fallback == null) {
+            log.warn("no tariff for '{}' and no fallback on default '{}'; charges will be 0",
+                    vehicleTypeName, fallbackName);
+        } else {
+            log.info("park-in: tariff missing for '{}', falling back to default '{}' tariff {}",
+                    vehicleTypeName, fallbackName, fallback.getId());
+        }
+        return fallback;
+    }
+
+    private Tariff findFirstTariffForTypeName(String name) {
+        if (name == null || name.isBlank()) return null;
+        VehicleType vt = vehicleTypeRepo.findByName(name).orElse(null);
+        if (vt == null) return null;
+        return tariffRepo.findAllByVehicleType_Id(vt.getId()).stream().findFirst().orElse(null);
     }
 
     /**

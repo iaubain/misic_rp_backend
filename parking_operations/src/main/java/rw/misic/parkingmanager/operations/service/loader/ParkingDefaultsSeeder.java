@@ -218,16 +218,22 @@ public class ParkingDefaultsSeeder {
 
     /* -------------------- config builders -------------------- */
 
+    /** ISO 4217 code baked into every seeded tariff. Mobile / receipts render this
+     *  however they like (e.g. "RWF" -> "Rwf" or "FRw"). */
+    private static final String DEFAULT_CURRENCY = "RWF";
+
     private static Map<String, Object> hourly(int fixedCharge) {
         return linked(
                 Map.entry("chargeType", "HOURLY"),
-                Map.entry("fixedCharge", String.valueOf(fixedCharge)));
+                Map.entry("fixedCharge", String.valueOf(fixedCharge)),
+                Map.entry("currency", DEFAULT_CURRENCY));
     }
 
     private static Map<String, Object> hourlyRange(List<Map<String, Object>> bands) {
         return linked(
                 Map.entry("chargeType", "HOURLY_RANGE"),
-                Map.entry("chargeRange", bands));
+                Map.entry("chargeRange", bands),
+                Map.entry("currency", DEFAULT_CURRENCY));
     }
 
     private static Map<String, Object> rangeBand(int id, int start, int end, int charge) {

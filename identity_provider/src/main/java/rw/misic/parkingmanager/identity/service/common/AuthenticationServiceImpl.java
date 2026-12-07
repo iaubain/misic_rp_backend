@@ -116,18 +116,25 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 new DeploymentSnapshot.SupervisorRef(agent.supervisorId(), agent.supervisorMsisdn(), agent.supervisorNames())
         );
 
-        // Pre-assign sessionId so it can be baked into the JWT's sid claim
+        // Pre-assign sessionId so it can be baked into the JWT's sid claim. A fresh per-session
+        // salt means re-issuing today's tokens (different salt) cannot be used to forge against
+        // yesterday's secret even if the server key hasn't rotated.
         String sessionId = UtilIdGenerator.generateUUID();
+        String sessionSalt = UtilJwt.newSessionSalt();
         String sessionSecret = UtilJwt.deriveSessionSecret(
-                props.getJwtServerKey(), request.device().id(), sessionId);
+                props.getJwtServerKey(), request.device().id(), sessionId, sessionSalt);
 
         int ttlSec = props.getAccessTokenTtlMinutes() * 60;
 
         String names = trim(agent.fName() + " " + nullSafe(agent.otherNames()));
         Map<String, Object> extraClaims = buildAuthClaims(agent, names);
 
+        // sub claim is the HMAC-pseudonymised user id — stable per user, opaque to peers.
+        // Server-side authz uses sid (session id) for lookup, not sub, so the raw userId
+        // never has to leave the backend.
+        String subject = UtilJwt.digestUserId(props.getJwtServerKey(), String.valueOf(agent.userId()));
         String accessToken = UtilJwt.generate(
-                sessionId, String.valueOf(agent.userId()), sessionSecret, ttlSec, extraClaims);
+                sessionId, subject, sessionSecret, ttlSec, extraClaims);
         String refreshToken = UUID.randomUUID().toString();
 
         UserSession session = new UserSession();
@@ -135,6 +142,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         session.setUserId(String.valueOf(agent.userId()));
         session.setUsername(agent.phoneNumber());
         session.setSessionSecret(sessionSecret);
+        session.setSessionSalt(sessionSalt);
         session.setProfile(UtilSerializer.toJsonNode(profileSnapshot));
         session.setRole(UtilSerializer.toJsonNode(roleSnapshot));
         session.setDeployment(UtilSerializer.toJsonNode(deploymentSnapshot));

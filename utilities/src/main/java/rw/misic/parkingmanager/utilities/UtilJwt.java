@@ -126,17 +126,66 @@ public final class UtilJwt {
     }
 
     /**
-     * Derives a per-session HS256 secret: {@code HMAC_SHA256(serverKey, deviceId + ":" + sessionId)}.
-     * The sessionId salt means two sessions on the same device get different secrets.
+     * One-way, deterministic pseudonymisation of a user id for use as the JWT {@code sub} claim.
+     * Same {@code userId} always maps to the same hash (per server key), but the raw id can't
+     * be recovered without the key. The {@code u_} prefix keeps the shape human-recognisable
+     * as "a user pseudonym" and reserves room to swap the derivation scheme later.
+     *
+     * <p>Server-side authz still works because the session lookup goes through {@code sid}, not
+     * {@code sub}; {@code sub} is now opaque to peers.
      */
-    public static String deriveSessionSecret(String serverKey, String deviceId, String sessionId) {
+    public static String digestUserId(String serverKey, String userId) {
+        if (serverKey == null || serverKey.isBlank()) {
+            throw new IllegalStateException("IDENTITY_JWT_SERVER_KEY is not configured");
+        }
+        if (userId == null || userId.isBlank()) {
+            throw new IllegalArgumentException("userId is required");
+        }
+        // HMAC_SHA256 gives us 32 bytes; truncate to 16 → ~128-bit opaque id, ample collision room.
+        byte[] full = hmacBytes("uid:" + userId, serverKey);
+        byte[] truncated = new byte[16];
+        System.arraycopy(full, 0, truncated, 0, 16);
+        return "u_" + B64URL.encodeToString(truncated);
+    }
+
+    /**
+     * Derives a per-session HS256 secret:
+     * {@code HMAC_SHA256(serverKey, deviceId + ":" + sessionId + ":" + salt)}.
+     *
+     * <p>The three mixed inputs each serve a purpose:
+     * <ul>
+     *   <li>{@code deviceId} — binds the token to the physical device it was minted on;
+     *       stealing the token alone (without the device) can't forge a new one.</li>
+     *   <li>{@code sessionId} — separates concurrent sessions on the same device.</li>
+     *   <li>{@code salt} — random per authenticate, gives rotation value beyond the
+     *       deterministic deviceId/sessionId inputs. Pass {@code null} or empty to keep the
+     *       old 2-input behaviour (for validating tokens issued before this field existed).</li>
+     * </ul>
+     */
+    public static String deriveSessionSecret(String serverKey, String deviceId, String sessionId, String salt) {
         if (serverKey == null || serverKey.isBlank()) {
             throw new IllegalStateException("IDENTITY_JWT_SERVER_KEY is not configured");
         }
         if (deviceId == null || deviceId.isBlank()) {
             throw ApplicationException.badRequest("DEVICE_ID_REQUIRED", "device.id is required to derive a session secret");
         }
-        return hmacSha256(deviceId + ":" + sessionId, serverKey);
+        String message = deviceId + ":" + sessionId;
+        if (salt != null && !salt.isBlank()) {
+            message = message + ":" + salt;
+        }
+        return hmacSha256(message, serverKey);
+    }
+
+    /** Back-compat overload — equivalent to passing {@code salt = null}. */
+    public static String deriveSessionSecret(String serverKey, String deviceId, String sessionId) {
+        return deriveSessionSecret(serverKey, deviceId, sessionId, null);
+    }
+
+    /** 32 bytes of CSPRNG output, base64url-encoded without padding. */
+    public static String newSessionSalt() {
+        byte[] b = new byte[32];
+        new java.security.SecureRandom().nextBytes(b);
+        return B64URL.encodeToString(b);
     }
 
     // --- internals ---
@@ -157,11 +206,14 @@ public final class UtilJwt {
     }
 
     private static String hmacSha256(String message, String key) {
+        return B64URL.encodeToString(hmacBytes(message, key));
+    }
+
+    private static byte[] hmacBytes(String message, String key) {
         try {
             Mac mac = Mac.getInstance(HS256);
             mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), HS256));
-            byte[] sig = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
-            return B64URL.encodeToString(sig);
+            return mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("HmacSHA256 unavailable", e);
         }
