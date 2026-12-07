@@ -29,27 +29,63 @@ public class PlatePatternDefaultsSeeder {
 
     private static final Logger log = LoggerFactory.getLogger(PlatePatternDefaultsSeeder.class);
 
-    /** Canonical default rows — order matters for {@code sort_order}. */
+    /** Canonical default rows — order matters for {@code sort_order}. Flag glyph lives in
+     *  {@code flagLocal} so clients that don't ship drawable assets can render it as text. */
     public static final List<Default> DEFAULTS = List.of(
             new Default(
                     "Rwanda", "RW", "🇷🇼", null, 1,
                     List.of(
-                            // RAx 000 x — the standard private/commercial format (RAA123A, RAD 456 B, …)
-                            "^R[A-Z]{2}\\d{3}[A-Z]$",
-                            // RAx 0000 — numeric-only short plate (motos / older issues)
-                            "^R[A-Z]{2}\\d{3,4}$",
-                            // GR 000 — Government
-                            "^GR\\s?\\d{3,4}$",
-                            // UN 000 — UN mission
-                            "^UN\\s?\\d{3,4}$",
-                            // CD 000 — Diplomatic corps
-                            "^CD\\s?\\d{3,4}$",
-                            // IT 000 — Transit
-                            "^IT\\s?\\d{3,4}$"
+                            // RA[A-C] x 000 x — private/commercial (RAA123A, RAB456B, RAC789C)
+                            "^R[A-C][A-Z][0-9]{3}[A-Z]$",
+                            // Rx 000 x — older short form still in circulation
+                            "^R[A-Z][0-9]{3}[A-Z]$",
+                            // RNP 000 x — Rwanda National Police
+                            "^RNP[0-9]{3}[A-Z]$",
+                            // RDF 000 x — Rwanda Defence Force
+                            "^RDF[0-9]{3}[A-Z]$",
+                            // GOV 000 xx — Government
+                            "^GOV[0-9]{3}[A-Z]{2}$",
+                            // GR 000 x — alternate Government series
+                            "^GR[0-9]{3}[A-Z]$",
+                            // IT 000 x(x) — Transit / Imports
+                            "^IT[0-9]{3}[A-Z]{1,2}$"
+                    )
+            ),
+            new Default(
+                    "Burundi", "BI", "🇧🇮", null, 2,
+                    List.of(
+                            "^BU[A-Z][0-9]{4}[A-Z]$",
+                            "^BU[A-Z]{2}[0-9]{4}$"
+                    )
+            ),
+            new Default(
+                    "Uganda", "UG", "🇺🇬", null, 3,
+                    List.of(
+                            "^U[A-Z][0-9]{3}[A-Z]$",
+                            "^U[A-Z]{2}[0-9]{3}[A-Z]$"
+                    )
+            ),
+            new Default(
+                    "Tanzania", "TZ", "🇹🇿", null, 4,
+                    List.of(
+                            "^[A-Z]{3}[0-9]{4}$",
+                            "^T[0-9]{3}[A-Z]{3}$",
+                            "^[A-Z][0-9]{3}[A-Z]{3}$",
+                            "^T[A-Z]{2}[0-9]{3}$",
+                            "^[A-Z]{2}[A-Z]{5}$",
+                            "^T[0-9]{4}[A-Z]{3}$"
+                    )
+            ),
+            new Default(
+                    "South Sudan", "SS", "🇸🇸", null, 5,
+                    List.of(
+                            "^SSD[0-9]{3}[A-Z]{1,2}$",
+                            "^SSC[0-9]{3}[A-Z]$",
+                            "^CE[0-9]{3}[A-Z]{1,2}$"
                     )
             ),
             // Sentinel: operator-selected "Others" — empty patterns means pass-through.
-            new Default("Others", "OTHER", "🌐", null, 99, List.of())
+            new Default("Others", "OTHER", "🌐", null, 6, List.of())
     );
 
     private final PlatePatternReadRepository readRepo;
