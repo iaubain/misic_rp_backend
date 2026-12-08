@@ -583,7 +583,10 @@ public class PaymentDefaultsSeeder {
 
     private static List<Map<String, Object>> momoFormConfig(String paymentSPId) {
         return List.of(
-                formField("paymentSPAccountId", "Payer MSISDN",   "TEXT",   "^2507[2-9]\\d{7}$", 12, 12,  true,   0,   true,  source("FORM", null, null, null)),
+                // Payer MSISDN accepts either international form (2507X XXXXXXXX, 12 digits)
+                // or local form (07X XXXXXXXX, 10 digits). NUMBER type so the mobile shows
+                // a numeric keypad; the regex still gates the exact shape.
+                formField("paymentSPAccountId", "Payer MSISDN",   "NUMBER", "^(?:2507[2-9]\\d{7}|07[2-9]\\d{7})$", 10, 12,  true,   0,   true,  source("FORM", null, null, null)),
                 formField("amount",             "Amount",         "NUMBER", "^\\d+$",              1, 10,  true,   1,   true,  source("FORM", null, null, null)),
                 formField("destAccountId",     "Plate number",    "TEXT",   null,                 1, 16,  true,   2,   true,  source("FORM", null, null, null)),
                 formField("descr",             "Description",     "TEXT",   null,                 1, 60,  true,   99,  true,  source("FORM", null, null, null)),
