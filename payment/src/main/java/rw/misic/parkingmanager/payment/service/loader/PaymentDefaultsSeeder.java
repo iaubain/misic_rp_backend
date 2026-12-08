@@ -274,16 +274,20 @@ public class PaymentDefaultsSeeder {
     }
 
     /**
-     * Re-apply the MOMO template's success criteria so already-seeded boxes pick up new
-     * accepted-but-pending codes without a manual SQL patch. Earlier versions only accepted
-     * REQUESTSTATUS in {"200","301"}; the live gateway also returns 307 for "unknown/new SP
-     * request" which is a legit pending state. Idempotent.
+     * Re-apply the MOMO template's success + error mappings so already-seeded boxes converge
+     * on the current contract without a manual SQL patch. Idempotent.
+     *
+     * <p>History: an earlier revision added 307 to the success whitelist as a pending state;
+     * the upstream team then clarified 307 is a terminal failure. Keeping this migration in
+     * place ensures boxes that ran the intermediate version roll back to {"200","301"} + get
+     * the 307 error row.
      */
     private void refreshMomoSuccessCriteria() {
         jdbc.update(
-                "UPDATE integration_templates SET success_criteria = ?, updated_date = NOW() " +
-                        "WHERE name = ? AND deleted_at IS NULL",
+                "UPDATE integration_templates SET success_criteria = ?, error_mapping = ?, " +
+                        "updated_date = NOW() WHERE name = ? AND deleted_at IS NULL",
                 UtilSerializer.toJsonString(momoSuccess()),
+                UtilSerializer.toJsonString(momoErrorMapping()),
                 TPL_MOMO);
     }
 
@@ -458,17 +462,16 @@ public class PaymentDefaultsSeeder {
     }
 
     private static Object momoSuccess() {
-        // 200 + REQUESTSTATUS in {"200","301","307"}:
+        // 200 + REQUESTSTATUS in {"200","301"}:
         //   200 — immediate OK (synchronous success)
-        //   301 — PIN prompt pushed, waiting on subscriber
-        //   307 — "Unknown/new SP request for payment response status" — gateway accepted,
-        //          outcome still pending (treated same as 301 on our side)
-        // Everything else is terminal failure and falls through to {@link #momoErrorMapping}.
+        //   301 — PIN prompt pushed, waiting on subscriber (PENDING_UPSTREAM)
+        // Everything else — including 307 — is terminal failure per the upstream team and
+        // falls through to {@link #momoErrorMapping}.
         return linked(
                 Map.entry("expectedStatus", List.of(200)),
                 Map.entry("bodyConditions", List.of(
                         linked(Map.entry("path", "$.REQUESTSTATUS"), Map.entry("op", "IN"),
-                                Map.entry("value", List.of("200", "301", "307")))
+                                Map.entry("value", List.of("200", "301")))
                 ))
         );
     }
@@ -495,6 +498,7 @@ public class PaymentDefaultsSeeder {
 
     private static Object momoErrorMapping() {
         return List.of(
+                mapRow("$.REQUESTSTATUS", "307", "MOMO_UNKNOWN_SP_REQUEST","Unknown/new SP request — treated as failure per upstream", true),
                 mapRow("$.REQUESTSTATUS", "400", "MOMO_REJECTED",         "Subscriber rejected the PIN prompt",    true),
                 mapRow("$.REQUESTSTATUS", "401", "MOMO_UNAUTHORISED",     "Operator not authorised for this plate", true),
                 mapRow("$.REQUESTSTATUS", "402", "MOMO_INSUFFICIENT",     "Insufficient balance",                   true),

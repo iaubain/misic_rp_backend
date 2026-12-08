@@ -48,8 +48,11 @@ public class PaymentInitiator {
      * transaction in PENDING_UPSTREAM and let the status-check scheduler poll until a
      * terminal code lands. Kept here rather than in the integration template because the
      * template's success/error mappings are by-value; this is the middle category.
+     *
+     * <p>Only 301 (PIN prompt pushed). 307 was previously here but the upstream team clarified
+     * it's a terminal failure (handled via {@code momoErrorMapping}), not a pending state.
      */
-    private static final java.util.Set<String> PENDING_STATUS_HINTS = java.util.Set.of("301", "307");
+    private static final java.util.Set<String> PENDING_STATUS_HINTS = java.util.Set.of("301");
 
     private final PaymentMethodReadRepository methodRepo;
     private final PaymentTransactionReadRepository txnReadRepo;
