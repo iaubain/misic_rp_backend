@@ -652,12 +652,16 @@ public class PaymentDefaultsSeeder {
                 // Payer MSISDN accepts either international form (2507X XXXXXXXX, 12 digits)
                 // or local form (07X XXXXXXXX, 10 digits). NUMBER type so the mobile shows
                 // a numeric keypad; the regex still gates the exact shape.
-                formField("paymentSPAccountId", "Payer MSISDN",   "NUMBER", "^(?:2507[2-9]\\d{7}|07[2-9]\\d{7})$", 10, 12,  true,   0,   true,  source("FORM", null, null, null)),
+                // prefix="250" normalises whatever the user types (0785534672 / 785534672)
+                // to 250785534672 before the upstream call. Leading zero is stripped.
+                formField("paymentSPAccountId", "Payer MSISDN",   "NUMBER", "^(?:2507[2-9]\\d{7}|07[2-9]\\d{7})$", 10, 12,  true,  true, 0, true, "250", null, source("FORM", null, null, null)),
                 formField("amount",             "Amount",         "NUMBER", "^\\d+$",              1, 10,  true,   1,   true,  source("FORM", null, null, null)),
                 // Plate is pre-filled from the preceding dues-check screen; shown for context,
                 // not editable — mobile hits the payment form after validating the plate.
                 formField("destAccountId",     "Plate number",    "TEXT",   null,                 1, 16,  true,   2,   false, source("FORM", null, null, null)),
-                formField("descr",             "Description",     "TEXT",   null,                 1, 60,  true,   99,  true,  source("FORM", null, null, null)),
+                // Description is visible + editable but optional — mobile can submit blank;
+                // server tolerates and the PIN prompt falls back to the method's default descr.
+                formField("descr",             "Description",     "TEXT",   null,                 0, 60,  true, false, 99,  true,  source("FORM", null, null, null)),
                 // Optional — client sends when a parking log is in play; else server uses TXN_ID for destChargeId.
                 formField("parkingLogId",      null,              "TEXT",   null,                 0, 60,  false,  100, false, source("FORM", null, null, null)),
                 // destChargeId = parkingLogId when available, else PaymentTransaction.id
@@ -685,27 +689,49 @@ public class PaymentDefaultsSeeder {
 
     /* --------- helpers --------- */
 
+    /** Default-required overload — `required` follows `visible`. Use the 10-arg form
+     *  below when a field should be visible but not required (e.g. a free-text note). */
     private static Map<String, Object> formField(String name, String alias, String type, String regex,
                                                  int min, int max, boolean visible,
                                                  int order, boolean editable,
+                                                 Map<String, Object> valueSrc) {
+        return formField(name, alias, type, regex, min, max, visible, visible, order, editable, null, null, valueSrc);
+    }
+
+    /** Overload with explicit {@code required}; prefix/postfix default to null. */
+    private static Map<String, Object> formField(String name, String alias, String type, String regex,
+                                                 int min, int max, boolean visible, boolean required,
+                                                 int order, boolean editable,
+                                                 Map<String, Object> valueSrc) {
+        return formField(name, alias, type, regex, min, max, visible, required, order, editable, null, null, valueSrc);
+    }
+
+    /** Full overload — adds normalisation {@code prefix} / {@code postfix} applied by the
+     *  ContextResolver to FORM / FORM_OR_AUTO values. Pass null for either to skip. */
+    private static Map<String, Object> formField(String name, String alias, String type, String regex,
+                                                 int min, int max, boolean visible, boolean required,
+                                                 int order, boolean editable,
+                                                 String prefix, String postfix,
                                                  Map<String, Object> valueSrc) {
         Map<String, Object> validation = new LinkedHashMap<>();
         if (regex != null) validation.put("regex", regex);
         validation.put("min", min);
         validation.put("max", max);
-        validation.put("required", visible); // visible fields are required; hidden server-sourced are auto-populated
-        return linked(
-                Map.entry("fieldName", name),
-                Map.entry("alias", alias == null ? "" : alias),
-                Map.entry("typeConfiguration", linked(
-                        Map.entry("type", type),
-                        Map.entry("validation", validation)
-                )),
-                Map.entry("value", valueSrc),
-                Map.entry("isVisible", visible),
-                Map.entry("order", order),
-                Map.entry("isEditable", editable)
-        );
+        validation.put("required", required);
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("fieldName", name);
+        entry.put("alias", alias == null ? "" : alias);
+        entry.put("typeConfiguration", linked(
+                Map.entry("type", type),
+                Map.entry("validation", validation)
+        ));
+        entry.put("value", valueSrc);
+        entry.put("isVisible", visible);
+        entry.put("order", order);
+        entry.put("isEditable", editable);
+        if (prefix  != null && !prefix.isEmpty())  entry.put("prefix",  prefix);
+        if (postfix != null && !postfix.isEmpty()) entry.put("postfix", postfix);
+        return entry;
     }
 
     private static Map<String, Object> source(String src, String path, String value, String generator) {

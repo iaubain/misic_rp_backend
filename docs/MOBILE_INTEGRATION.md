@@ -405,9 +405,9 @@ a new UUID.
 | field | required | notes |
 |---|:---:|---|
 | `amount` | ✓ | whole number only (`^\d+$`) — MoMo doesn't do decimals |
-| `paymentSPAccountId` | ✓ | payer MSISDN. **Accepts either local or international form**: `07xxxxxxxx` (10 digits) **or** `2507xxxxxxxx` (12 digits). Regex: `^(?:2507[2-9]\d{7}\|07[2-9]\d{7})$`. Must be MTN for `MOMO_MTN`, Airtel for `MOMO_AIRTEL`. UI type is `NUMBER` — render a numeric keypad. |
+| `paymentSPAccountId` | ✓ | payer MSISDN. **Accepts either local or international form**: `07xxxxxxxx` (10 digits) **or** `2507xxxxxxxx` (12 digits). Regex: `^(?:2507[2-9]\d{7}\|07[2-9]\d{7})$`. UI type is `NUMBER` — render a numeric keypad. **Server normalises to the `2507…` form** via the field's `prefix: "250"` (leading `0` stripped, `250` prepended if not already present) — send the raw input, don't prefix client-side. Must be MTN for `MOMO_MTN`, Airtel for `MOMO_AIRTEL`. |
 | `destAccountId` | ✓ | plate being paid for. Pre-filled from the preceding dues-check screen and rendered **read-only** on the payment form (`isEditable: false` in the form config). |
-| `descr` | ✓ | 1–60 chars, shown on the MoMo PIN prompt |
+| `descr` | — | **optional**, 0–60 chars, shown on the MoMo PIN prompt. Omit or send empty when the user doesn't want to add one; backend tolerates and the gateway falls back to the method's default descr. |
 | `parkingLogId` | ★ | same rule as CASH — required for parking-tied, omit for casual |
 
 **Success — 200** (same shape regardless of method)
@@ -813,7 +813,9 @@ Each entry in `formConfig` has this shape:
   },
   "isVisible": true,
   "order": 0,
-  "isEditable": true
+  "isEditable": true,
+  "prefix":  "250",
+  "postfix": null
 }
 ```
 
@@ -823,6 +825,10 @@ Each entry in `formConfig` has this shape:
 - `isEditable` — whether the UI should allow the user to change the value. `false` ⇒ render as read-only (grey out, disable keyboard). Today's usage:
   - Plate number (`dest_plate_num` on CASH, `destAccountId` on MoMo) is `isVisible: true` + `isEditable: false` — shown pre-filled from the dues-check screen, locked.
   - Every server-sourced field (`TOKEN` / `STATIC` / `AUTO` / `FORM_OR_AUTO`) is `isEditable: false`.
+- `prefix` — optional string the **server prepends** to the submitted value when the value doesn't already start with it. The server strips leading zeroes first, so a phone number entered as `0785534672` or `785534672` comes out as `250785534672` when `prefix: "250"`. Only applied to `FORM` / `FORM_OR_AUTO`-sourced values. Null / absent = no normalisation.
+- `postfix` — optional string the server appends when the submitted value doesn't already end with it. Same source gating as `prefix`. Null / absent = no-op.
+
+> The mobile does **not** need to apply prefix/postfix locally — it's a server-side normalisation. Mobile shows the raw input to the user and submits it as-is; the server rewrites before the upstream call.
 
 **Rendering rules the mobile MUST follow**:
 
@@ -1143,6 +1149,13 @@ uses it as the upstream correlation id.
   on both CASH and MoMo forms is now `isEditable: false` (pre-filled + locked).
 - **MoMo MSISDN accepts both local (`07…`, 10 digits) and international
   (`2507…`, 12 digits) forms.** Field type is `NUMBER`.
+- **MoMo `descr` is now optional** — `required:false`, `min:0`. Can be omitted
+  or submitted empty.
+- **Form fields can carry `prefix` / `postfix`** for server-side normalisation
+  (§5). MoMo `paymentSPAccountId` now has `prefix:"250"` — mobile submits the
+  phone as the user typed it (`0785534672`, `785534672`, or `250785534672`)
+  and the server rewrites to the canonical `250785534672` before the upstream
+  call. Don't pre-format client-side.
 - **Dashboard supports `from` / `to` date range** (§3.5) and emits window
   bounds in Kigali local offset (`+02:00`) rather than UTC.
 - **Plate patterns catalog has 6 countries now** (RW, BI, UG, TZ, SS, OTHER)

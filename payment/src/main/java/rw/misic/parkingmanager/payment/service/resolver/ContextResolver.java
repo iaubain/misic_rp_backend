@@ -51,7 +51,8 @@ public class ContextResolver {
 
         for (FormField f : fields) {
             if (f == null || f.fieldName() == null || f.value() == null) continue;
-            Object resolved = switch (f.value().source() == null ? ValueSource.FORM : f.value().source()) {
+            ValueSource src = f.value().source() == null ? ValueSource.FORM : f.value().source();
+            Object resolved = switch (src) {
                 case FORM   -> submittedForm == null ? null : submittedForm.get(f.fieldName());
                 case TOKEN  -> resolveToken(f.value().path(), session);
                 case STATIC -> f.value().value();
@@ -66,9 +67,45 @@ public class ContextResolver {
                     yield generate(f.value().generator(), txnId);
                 }
             };
+            // Prefix/postfix normalisation only runs on user-sourced values (FORM / FORM_OR_AUTO).
+            // Server-sourced values (TOKEN / STATIC / AUTO) are never touched.
+            if (src == ValueSource.FORM || src == ValueSource.FORM_OR_AUTO) {
+                resolved = applyPrefixPostfix(resolved, f.prefix(), f.postfix());
+            }
             ctx.put(f.fieldName(), resolved);
         }
         return ctx;
+    }
+
+    /**
+     * Normalise the submitted string with the field's configured prefix / postfix.
+     *
+     * <ul>
+     *   <li><b>Prefix:</b> if the value already starts with {@code prefix}, no-op. Otherwise
+     *       strip any leading zeroes and prepend {@code prefix}. Lets a phone number entered
+     *       as {@code 0785534672} or {@code 785534672} come out as {@code 250785534672}
+     *       when prefix is {@code "250"}.</li>
+     *   <li><b>Postfix:</b> if the value already ends with {@code postfix}, no-op. Otherwise
+     *       append it.</li>
+     * </ul>
+     *
+     * Null / blank values pass through untouched. Null / empty prefix or postfix are ignored.
+     */
+    static Object applyPrefixPostfix(Object value, String prefix, String postfix) {
+        if (value == null) return null;
+        String s = String.valueOf(value);
+        if (s.isEmpty()) return s;
+
+        if (prefix != null && !prefix.isEmpty() && !s.startsWith(prefix)) {
+            int i = 0;
+            while (i < s.length() && s.charAt(i) == '0') i++;
+            s = prefix + s.substring(i);
+        }
+
+        if (postfix != null && !postfix.isEmpty() && !s.endsWith(postfix)) {
+            s = s + postfix;
+        }
+        return s;
     }
 
     private static Object resolveToken(String path, SessionLite session) {
