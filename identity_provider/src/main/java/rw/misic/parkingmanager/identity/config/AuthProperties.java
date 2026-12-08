@@ -35,4 +35,31 @@ public class AuthProperties {
      * override via {@code IDENTITY_AUTH_TOKEN_TYPE} if the client speaks a different scheme.
      */
     private String tokenType = "Bearer";
+
+    private Archive archive = new Archive();
+
+    @Getter @Setter
+    public static class Archive {
+        /** Cron for the nightly session-archive sweep. Default 02:15 to stagger from
+         *  the notification archive (02:00). */
+        private String cron = "0 15 2 * * *";
+
+        /**
+         * Grace horizon. A killed (active=false) or expired session is only moved to
+         * {@code user_sessions_arch} once {@code max(sessionEnds, updatedDate, sessionStarts)}
+         * is older than this many minutes. Default 1 day — gives 24h for any trailing
+         * callback / inspection work to reference the session before we pull the row.
+         */
+        private int olderThanMinutes = 1440;
+
+        /**
+         * Also sweep sessions that are still active=true but can never be used again —
+         * their {@code sessionStarts} is older than the refresh-token TTL plus this many
+         * minutes of slack. Set to zero (default) to compute slack = {@code olderThanMinutes}.
+         */
+        private int expiredSlackMinutes = 0;
+
+        /** Max rows moved per tick. */
+        private int batchSize = 500;
+    }
 }

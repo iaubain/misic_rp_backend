@@ -1,10 +1,14 @@
 package rw.misic.parkingmanager.identity.repository.read.parking_manager;
 
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.utilities.query.FilterableRepository;
 import rw.misic.parkingmanager.utilities.repository.ReadOnlyRepository;
 
+import java.util.Date;
 import java.util.List;
 import java.util.Optional;
 
@@ -18,5 +22,30 @@ public interface UserSessionReadRepository
 
     List<UserSession> findAllByUserIdAndActiveTrueAndIdNot(String userId, String excludeId);
 
-    List<UserSession> findAllByUserIdAndActiveTrueAndSessionStartsLessThan(String userId, java.util.Date startedBefore);
+    List<UserSession> findAllByUserIdAndActiveTrueAndSessionStartsLessThan(String userId, Date startedBefore);
+
+    /**
+     * Picks sessions ready to move into {@code user_sessions_arch}:
+     *   - {@code active = false} AND the row hasn't been touched since {@code killedOlderThan},
+     *     i.e. there's been a grace period after the kill for any in-flight callback to finish; OR
+     *   - {@code active = true} but {@code sessionStarts <= expiredOlderThan} — the session
+     *     is so old that its refresh window has elapsed and it can never be reused.
+     *
+     * Ordered oldest-first so we drain steadily.
+     */
+    @Query("""
+            select s from UserSession s
+             where s.deletedAt is null
+               and (
+                    (s.active = false
+                      and coalesce(s.sessionEnds, s.updatedDate, s.sessionStarts) <= :killedOlderThan)
+                 or (s.active = true
+                      and s.sessionStarts <= :expiredOlderThan)
+               )
+             order by coalesce(s.sessionEnds, s.updatedDate, s.sessionStarts) asc
+            """)
+    List<UserSession> findArchiveCandidates(
+            @Param("killedOlderThan") Date killedOlderThan,
+            @Param("expiredOlderThan") Date expiredOlderThan,
+            Pageable pageable);
 }
