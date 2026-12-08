@@ -103,17 +103,77 @@ public class PaymentDefaultsSeeder {
      * rows that still match the stale shape, e.g. {@code WHERE field = '<old>'}) rather
      * than a blanket UPDATE. See {@code backfillIconIfMissing} in ParkingDefaultsSeeder
      * for the pattern.
+     *
+     * <p>Defensive wrapping: existence checks use JDBC counts (no JPA hydration), so a row
+     * with unreadable JSON in {@code form_config} / {@code success_criteria} / etc. is
+     * detected as "already present, skip" rather than crashing the whole seeder. Each
+     * step is also isolated via {@link #safeStep}: a failure in one seed call logs a
+     * warning and moves on instead of taking the app down.
      */
     @PostConstruct
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public void seed() {
-        seedTemplateManual();
-        seedTemplateMomo();
-        seedTemplateRecon();
-        seedTemplateCheckStatus();
-        seedMethodCash();
-        seedMethodMtn();
-        seedMethodAirtel();
+        warnOnBrokenJsonEscapes();
+        safeStep("seedTemplateManual",     this::seedTemplateManual);
+        safeStep("seedTemplateMomo",       this::seedTemplateMomo);
+        safeStep("seedTemplateRecon",      this::seedTemplateRecon);
+        safeStep("seedTemplateCheckStatus",this::seedTemplateCheckStatus);
+        safeStep("seedMethodCash",         this::seedMethodCash);
+        safeStep("seedMethodMtn",          this::seedMethodMtn);
+        safeStep("seedMethodAirtel",       this::seedMethodAirtel);
+    }
+
+    /** Run a seed step; log + continue on failure rather than aborting the whole seeder. */
+    private void safeStep(String name, Runnable step) {
+        try {
+            step.run();
+        } catch (Exception ex) {
+            log.warn("payment seed step '{}' failed — skipping, boot continues. Root: {}",
+                    name, ex.getMessage());
+        }
+    }
+
+    /**
+     * Health scan: look for the classic bad-JSON-escape pattern ({@code \d}, {@code \.},
+     * {@code \s}, etc.) in the two columns we've seen bitten by SQL-hand-patching. Just
+     * logs — doesn't touch data. Operators get a clear signal and can run the recovery SQL.
+     */
+    private void warnOnBrokenJsonEscapes() {
+        try {
+            Integer badMethods = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM payment_methods WHERE deleted_at IS NULL " +
+                            "AND (form_config RLIKE '\\\\\\\\[^\\\\\\\\\"/bfnrtu]')",
+                    Integer.class);
+            if (badMethods != null && badMethods > 0) {
+                log.warn("payment_methods: {} row(s) carry invalid JSON escape sequences in " +
+                        "form_config (e.g. \\d / \\. unescaped). Run " +
+                        "ops/sql/0.0.7-recovery-fix-regex-escaping.sql to repair.", badMethods);
+            }
+            Integer badTemplates = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM integration_templates WHERE deleted_at IS NULL " +
+                            "AND (success_criteria RLIKE '\\\\\\\\[^\\\\\\\\\"/bfnrtu]' " +
+                            "  OR error_mapping    RLIKE '\\\\\\\\[^\\\\\\\\\"/bfnrtu]' " +
+                            "  OR response_mapping RLIKE '\\\\\\\\[^\\\\\\\\\"/bfnrtu]' " +
+                            "  OR body_template    RLIKE '\\\\\\\\[^\\\\\\\\\"/bfnrtu]' " +
+                            "  OR headers          RLIKE '\\\\\\\\[^\\\\\\\\\"/bfnrtu]')",
+                    Integer.class);
+            if (badTemplates != null && badTemplates > 0) {
+                log.warn("integration_templates: {} row(s) carry invalid JSON escape " +
+                        "sequences in one of (success_criteria, error_mapping, " +
+                        "response_mapping, body_template, headers). Repair via REPLACE() SQL.",
+                        badTemplates);
+            }
+        } catch (Exception ex) {
+            log.debug("boot JSON-escape health scan skipped: {}", ex.getMessage());
+        }
+    }
+
+    /** Lives-row existence check that doesn't hydrate the entity (so can't crash on bad JSON). */
+    private boolean existsLive(String table, String name) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM " + table + " WHERE name = ? AND deleted_at IS NULL",
+                Integer.class, name);
+        return count != null && count > 0;
     }
 
     /* --------- recon + check-status templates (both hit /payments/paymentTransactions) --------- */
@@ -125,7 +185,7 @@ public class PaymentDefaultsSeeder {
      * flip stragglers to SUCCESS when they appear here.
      */
     private void seedTemplateRecon() {
-        if (templateReadRepo.findByName(TPL_RECON).isPresent()) return;
+        if (existsLive("integration_templates", TPL_RECON)) return;
         if (reviveTemplateIfSoftDeleted(TPL_RECON, URL_PAYMENT_TRANSACTIONS,
                 reconHeaders(), reconBody(), reconSuccess(), reconRetry(), null, null, 30_000L)) return;
 
@@ -180,7 +240,7 @@ public class PaymentDefaultsSeeder {
      * the search within today / the last N hours.
      */
     private void seedTemplateCheckStatus() {
-        if (templateReadRepo.findByName(TPL_CHECK_STATUS).isPresent()) return;
+        if (existsLive("integration_templates", TPL_CHECK_STATUS)) return;
         if (reviveTemplateIfSoftDeletedDisabled(TPL_CHECK_STATUS, URL_PAYMENT_TRANSACTIONS,
                 reconHeaders(), checkStatusBody(), reconSuccess(), reconRetry(), null, null, 30_000L)) return;
 
@@ -230,7 +290,7 @@ public class PaymentDefaultsSeeder {
     /* --------- integration templates --------- */
 
     private void seedTemplateManual() {
-        if (templateReadRepo.findByName(TPL_MANUAL).isPresent()) return;
+        if (existsLive("integration_templates", TPL_MANUAL)) return;
         if (reviveTemplateIfSoftDeleted(TPL_MANUAL,
                 "http://misichost1.galaxygroup.biz:20109/KVCSPaymentsManager/payments/manualPayment/create",
                 manualHeaders(), manualBody(), manualSuccess(), manualRetry(), manualResponseMapping(),
@@ -254,7 +314,7 @@ public class PaymentDefaultsSeeder {
     }
 
     private void seedTemplateMomo() {
-        if (templateReadRepo.findByName(TPL_MOMO).isPresent()) return;
+        if (existsLive("integration_templates", TPL_MOMO)) return;
         if (reviveTemplateIfSoftDeleted(TPL_MOMO,
                 "http://misichost1.galaxygroup.biz/KVCSPaymentsManagerV3/payments/initiatePaymentRequest/",
                 momoHeaders(), momoBody(), momoSuccess(), momoRetry(), momoResponseMapping(),
@@ -445,7 +505,7 @@ public class PaymentDefaultsSeeder {
     /* --------- payment methods --------- */
 
     private void seedMethodCash() {
-        if (methodReadRepo.findByName(METHOD_CASH).isPresent()) {
+        if (existsLive("payment_methods", METHOD_CASH)) {
             backfillAliasIcon(METHOD_CASH, "Cash", ICON_CASH);
             return;
         }
@@ -466,7 +526,7 @@ public class PaymentDefaultsSeeder {
     }
 
     private void seedMethodMtn() {
-        if (methodReadRepo.findByName(METHOD_MTN).isPresent()) {
+        if (existsLive("payment_methods", METHOD_MTN)) {
             backfillAliasIcon(METHOD_MTN, "MTN MoMo", ICON_MTN);
             return;
         }
@@ -487,7 +547,7 @@ public class PaymentDefaultsSeeder {
     }
 
     private void seedMethodAirtel() {
-        if (methodReadRepo.findByName(METHOD_AIRTEL).isPresent()) {
+        if (existsLive("payment_methods", METHOD_AIRTEL)) {
             backfillAliasIcon(METHOD_AIRTEL, "Airtel Money", ICON_AIRTEL);
             return;
         }
