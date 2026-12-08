@@ -88,9 +88,11 @@ public class PaymentTransaction extends BaseEntity {
     @Column(name = "responded_at")
     private Date respondedAt;
 
-    /** Rendered context the resolver produced, for forensics. Secrets masked prior to persist. */
+    /** Rendered context the resolver produced, for forensics. Secrets masked prior to persist.
+     *  Internal only — never serialized to API responses. */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "request_context")
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private JsonNode requestContext;
 
     /** Mapped response the {@code response_mapping} produced. */
@@ -98,12 +100,16 @@ public class PaymentTransaction extends BaseEntity {
     @Column(name = "mapped_response")
     private JsonNode mappedResponse;
 
-    /** Rendered request body actually sent on the wire (JSON string). */
+    /** Rendered request body actually sent on the wire (JSON string). Internal forensic column —
+     *  never serialized to API responses. */
     @Column(name = "raw_request", columnDefinition = "TEXT")
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String rawRequest;
 
-    /** Raw response body received from upstream (callback body replaces this when callback fires). */
+    /** Raw response body received from upstream (callback body replaces this when callback fires).
+     *  Internal forensic column — never serialized to API responses. */
     @Column(name = "raw_response", columnDefinition = "TEXT")
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String rawResponse;
 
     /* ---- Check-status loop ---- */
