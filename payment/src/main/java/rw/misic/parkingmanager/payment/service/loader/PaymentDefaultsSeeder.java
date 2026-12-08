@@ -563,6 +563,10 @@ public class PaymentDefaultsSeeder {
 
     private static List<Map<String, Object>> cashFormConfig() {
         return List.of(
+                // Java source `\\d` -> Jackson serialises as JSON `\\d` -> valid JSON escape
+                // that Jackson reads back as the single string `\d` -> Java Pattern matches
+                // digits. Hand-patching this via SQL requires NO_BACKSLASH_ESCAPES + `\\d`
+                // in the SQL literal so the stored JSON contains `\\d`.
                 formField("amount",          "Amount",            "NUMBER", "^\\d+(\\.\\d{1,2})?$", 1, 10,  true,   0,   true,  source("FORM", null, null, null)),
                 // Plate is pre-filled from the preceding dues-check screen; shown for context,
                 // not editable — mobile hits the payment form after validating the plate.
