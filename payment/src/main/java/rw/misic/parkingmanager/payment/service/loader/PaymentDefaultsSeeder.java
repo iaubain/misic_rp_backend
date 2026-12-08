@@ -564,7 +564,9 @@ public class PaymentDefaultsSeeder {
     private static List<Map<String, Object>> cashFormConfig() {
         return List.of(
                 formField("amount",          "Amount",            "NUMBER", "^\\d+(\\.\\d{1,2})?$", 1, 10,  true,   0,   true,  source("FORM", null, null, null)),
-                formField("dest_plate_num",  "Plate number",      "TEXT",   null,                   1, 16,  true,   1,   true,  source("FORM", null, null, null)),
+                // Plate is pre-filled from the preceding dues-check screen; shown for context,
+                // not editable — mobile hits the payment form after validating the plate.
+                formField("dest_plate_num",  "Plate number",      "TEXT",   null,                   1, 16,  true,   1,   false, source("FORM", null, null, null)),
                 formField("paid_by",         "Paid by (optional)","TEXT",   null,                   0, 120, false,  99,  true,  source("FORM", null, null, null)),
                 // Optional — client sends when a parking log is in play; else server fills via FORM_OR_AUTO on paymentRef.
                 formField("parkingLogId",    null,                "TEXT",   null,                   0, 60,  false,  100, false, source("FORM", null, null, null)),
@@ -588,7 +590,9 @@ public class PaymentDefaultsSeeder {
                 // a numeric keypad; the regex still gates the exact shape.
                 formField("paymentSPAccountId", "Payer MSISDN",   "NUMBER", "^(?:2507[2-9]\\d{7}|07[2-9]\\d{7})$", 10, 12,  true,   0,   true,  source("FORM", null, null, null)),
                 formField("amount",             "Amount",         "NUMBER", "^\\d+$",              1, 10,  true,   1,   true,  source("FORM", null, null, null)),
-                formField("destAccountId",     "Plate number",    "TEXT",   null,                 1, 16,  true,   2,   true,  source("FORM", null, null, null)),
+                // Plate is pre-filled from the preceding dues-check screen; shown for context,
+                // not editable — mobile hits the payment form after validating the plate.
+                formField("destAccountId",     "Plate number",    "TEXT",   null,                 1, 16,  true,   2,   false, source("FORM", null, null, null)),
                 formField("descr",             "Description",     "TEXT",   null,                 1, 60,  true,   99,  true,  source("FORM", null, null, null)),
                 // Optional — client sends when a parking log is in play; else server uses TXN_ID for destChargeId.
                 formField("parkingLogId",      null,              "TEXT",   null,                 0, 60,  false,  100, false, source("FORM", null, null, null)),

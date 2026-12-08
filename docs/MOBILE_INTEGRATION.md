@@ -112,7 +112,8 @@ wire (never returned). To rotate later use §1.6.
 ```
 
 Client notes:
-- **userId lives in the JWT's `sub` claim** (base64-decode `accessToken.split('.')[1]`). No endpoint echoes it; never trust a userId sent from the client body.
+- **`sub` claim is a one-way pseudonym of the userId**, shape `u_<base64url-22>`. Same userId always maps to the same hash (per server key), but the raw id is not recoverable from it. Use `sub` as a stable per-user cache key; **do not try to parse a numeric userId out of it**. Server-side authz works via `sid` (session id), not `sub`.
+- The real userId never leaves the backend via responses — if a UI needs to display "it's you", use the login response's `profile.names` / role; otherwise rely on `sub` for identity continuity between sessions.
 - `role.id == 4` = conductor (payment/history/dashboard auto-scoped server-side).
 - Schedule silent refresh at ~`expiresInSec * 0.8`.
 
@@ -192,7 +193,7 @@ none of them block the response.
 
 **Note**: no `parkInSessionId` — the server resolves the session from the bearer token.
 
-**Success — 200**
+**Success — 200** — returns a flat `ParkingLogDto` projection (no sessions, no billing internals).
 
 ```json
 {
@@ -201,10 +202,21 @@ none of them block the response.
     "id": "036afb52-5d44-4588-96a2-ea3435f7a8e8",
     "vehicleNumberPlate": "RAA071W",
     "vehicleType": "class_2",
+    "vehicleTariffType": "ab12cd34-9f5e-4e3c-8a0d-5b7c2e9f3a11",
     "status": "ONGOING",
     "parkInTime": "2026-12-04T09:15:33.000Z",
+    "parkOutTime": null,
+    "parkInSessionId": "95055905-5071-4d9a-8e74-cc18e28eb14b",
+    "parkOutSessionId": null,
+    "parkUnitSpent": null,
+    "parkingCharges": null,
     "existingBalance": 0.00,
-    "nextInspectionDue": "2026-12-04T09:45:33.000Z"
+    "payableAmount": 0.00,
+    "parkingChargeId": null,
+    "balanceFetchedAt": null,
+    "nextInspectionDue": "2026-12-04T09:45:33.000Z",
+    "createdDate": "2026-12-04 11:15:33",
+    "updatedDate": "2026-12-04 11:15:33"
   }
 }
 ```
@@ -212,6 +224,11 @@ none of them block the response.
 Status values you'll see:
 - `ONGOING` — happy path
 - `VERIFICATION_REQUIRED` — the plate has an active log by another user; inspection fired on the old session. Hold off on park-out until it resolves.
+
+Field notes:
+- `vehicleTariffType` is the tariff row id; use `/api/v1/tariff/tariffs/filter` to fetch the config if you need it. On park-in the server resolves the tariff for `vehicleType` and stamps it on the log — if the mapped type has no tariff configured, the server falls back to the default vehicle type's tariff so `parkingCharges` won't silently resolve to zero.
+- `parkInSessionId` / `parkOutSessionId` are the session UUIDs (traceability); no profile, no device, no deployment leak through.
+- Sessions, billing internals (`billingLastError`, `billingRecorded*`, `billingRetryCount`, `billingUpstreamRef`), and `deletedAt` are intentionally **not** in this response — they're backend-only concerns.
 
 **Errors**
 
@@ -230,7 +247,7 @@ Close a parking log. Charges are calculated synchronously and already present in
 - The parking log id is in the path.
 - Session comes from the token.
 
-**Success — 200** — returns the full parking log entity after charge calculation.
+**Success — 200** — same flat `ParkingLogDto` as park-in, with the final values filled in:
 
 ```json
 {
@@ -239,19 +256,21 @@ Close a parking log. Charges are calculated synchronously and already present in
     "id": "036afb52-5d44-4588-96a2-ea3435f7a8e8",
     "vehicleNumberPlate": "RAA071W",
     "vehicleType": "class_2",
+    "vehicleTariffType": "ab12cd34-...",
     "status": "COMPLETED",
-    "parkInTime": "...",
-    "parkOutTime": "...",
+    "parkInTime":  "2026-12-04T09:15:33.000Z",
+    "parkOutTime": "2026-12-04T11:12:08.000Z",
+    "parkInSessionId":  "95055905-...",
+    "parkOutSessionId": "95055905-...",
     "parkUnitSpent": 2,
     "parkingCharges": 400.00,
-    "parkingChargeId": "<ticket uuid>",
     "existingBalance": -1560.00,
     "payableAmount": 1960.00,
-    "billingRecorded": false,
-    "billingRetryCount": 0,
+    "parkingChargeId": "<ticket uuid>",
+    "balanceFetchedAt": "2026-12-04T09:15:35.112Z",
     "nextInspectionDue": "...",
-    "parkInSession":  { "sessionId": "...", "deployment": { "zone": { "id": 128, "name": "..." } } },
-    "parkOutSession": { "sessionId": "...", "deployment": { "zone": { "id": 128, "name": "..." } } }
+    "createdDate": "2026-12-04 11:15:33",
+    "updatedDate": "2026-12-04 13:12:08"
   }
 }
 ```
@@ -265,12 +284,11 @@ Close a parking log. Charges are calculated synchronously and already present in
   `existingBalance` fold naturally: for debt (negative) the subtraction becomes addition
   of the absolute debt; for credit (positive) the amount is reduced and clamps at zero.
   Always a non-negative number. **Use this as the default amount to display on the
-  "pay now" screen.**
+  "pay now" screen.** Never derive it client-side.
+- `parkUnitSpent` — ceiling of (`parkOutTime − parkInTime`) in hours, floor 1. Even 1 second of parking = 1 unit; 2h00m = 2 units; 2h01m = 3 units.
+- `parkingCharges` — `tariff.fixedCharge × parkUnitSpent` (HOURLY config). If 0 unexpectedly, check that `vehicleTariffType` is non-null — it should always be stamped at park-in.
 
-Sensitive fields (`userId`, `createdBy`, `updatedBy`, `session.sessionTokens`,
-`session.sessionSecret`, `session.firebaseToken`) are **omitted from every entity response** —
-the backend uses them internally but the mobile should never see them. If you need the current
-user's id, decode it from the JWT's `sub` claim.
+Sensitive/internal fields are **not** serialised on the parking DTO: no `parkInSession`/`parkOutSession` objects (only their ids), no `userId`, `createdBy`, `updatedBy`, no billing columns, no `deletedAt`. If you need the current user's identity, use the pseudonymised `sub` claim from the JWT.
 
 **Errors**
 
@@ -365,7 +383,7 @@ a new UUID.
 | field | required | notes |
 |---|:---:|---|
 | `amount` | ✓ | digits + optional 2-dp decimal (`^\d+(\.\d{1,2})?$`) |
-| `dest_plate_num` | ✓ | 1–16 chars |
+| `dest_plate_num` | ✓ | 1–16 chars. Pre-filled from the preceding dues-check screen and rendered **read-only** on the payment form (`isEditable: false` in the form config). |
 | `paid_by` | — | who handed over cash (operator name) |
 | `parkingLogId` | ★ | **required when paying for an existing parking log** — i.e. park-out receipt, history screen, customer returning to clear dues. **Omit for casual/ad-hoc field collection** (customer walks up, wants to clear plate dues without a current parking session). |
 
@@ -387,8 +405,8 @@ a new UUID.
 | field | required | notes |
 |---|:---:|---|
 | `amount` | ✓ | whole number only (`^\d+$`) — MoMo doesn't do decimals |
-| `paymentSPAccountId` | ✓ | payer MSISDN, 12-digit international form (`^2507[2-9]\d{7}$`). Must be MTN for `MOMO_MTN`, Airtel for `MOMO_AIRTEL` |
-| `destAccountId` | ✓ | plate being paid for |
+| `paymentSPAccountId` | ✓ | payer MSISDN. **Accepts either local or international form**: `07xxxxxxxx` (10 digits) **or** `2507xxxxxxxx` (12 digits). Regex: `^(?:2507[2-9]\d{7}\|07[2-9]\d{7})$`. Must be MTN for `MOMO_MTN`, Airtel for `MOMO_AIRTEL`. UI type is `NUMBER` — render a numeric keypad. |
+| `destAccountId` | ✓ | plate being paid for. Pre-filled from the preceding dues-check screen and rendered **read-only** on the payment form (`isEditable: false` in the form config). |
 | `descr` | ✓ | 1–60 chars, shown on the MoMo PIN prompt |
 | `parkingLogId` | ★ | same rule as CASH — required for parking-tied, omit for casual |
 
@@ -427,6 +445,7 @@ a new UUID.
 
 | `errorCode` | permanent | meaning |
 |---|:---:|---|
+| `MOMO_UNKNOWN_SP_REQUEST` | yes | upstream returned `REQUESTSTATUS=307` ("unknown/new SP request") — treated as failure per the MoMo team |
 | `MOMO_REJECTED` | yes | subscriber cancelled PIN |
 | `MOMO_UNAUTHORISED` | yes | operator not permitted for that plate |
 | `MOMO_INSUFFICIENT` | yes | insufficient balance |
@@ -471,6 +490,40 @@ a new UUID.
 
 Fetch a single transaction. Role 4: 403 if it's not your row.
 
+Response is the `PaymentTransaction` row minus three forensic columns — `rawRequest`, `rawResponse`, `requestContext` are **write-only** on the API (kept in the DB for debugging but never serialised). What the mobile sees:
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "...",
+    "methodName": "MOMO_MTN",
+    "kind": "MOMO",
+    "amount": 400.00,
+    "currency": "RWF",
+    "clientReference": "...",
+    "destinationRef": "RAA071W",
+    "status": "FAILED",
+    "errorCode": "MOMO_UNKNOWN_SP_REQUEST",
+    "errorMessage": "Unknown/new SP request — treated as failure per upstream",
+    "mappedResponse": {
+      "upstreamRef":   "...",
+      "statusHint":    "307",
+      "statusDesc":    "...",
+      "responderCode": 100
+    },
+    "upstreamRef": null,
+    "nextCheckStatusAt": null,
+    "lastCheckStatusAt": null,
+    "checkRetryCount": 0,
+    "requestedAt":  "...",
+    "respondedAt":  "...",
+    "createdDate":  "...",
+    "updatedDate":  "..."
+  }
+}
+```
+
 ### 3.3 `POST /api/v1/payment/transaction/filter` 🔒 — TODAY's transactions
 
 Role 4: auto-scoped to `userId = <self>`. Body is an optional [FilterRequest](#6-filter-shape-every-filter-endpoint).
@@ -487,15 +540,36 @@ Same shape, but server injects `createdDate < start-of-today`.
 
 ### 3.5 `GET /api/v1/payment/dashboard` 🔒
 
-Today's at-a-glance counters + breakdowns. Role 4 is auto-scoped to the caller server-side;
-the response doesn't echo the scope target (the mobile already knows its own role from the
-auth payload, and user ids are kept out of response bodies).
+At-a-glance counters + breakdowns over a window. Role 4 is auto-scoped to the caller
+server-side; the response doesn't echo the scope target.
+
+**Query parameters** — both optional, ISO dates (`YYYY-MM-DD`), interpreted in
+`Africa/Kigali`:
+
+| name | notes |
+|---|---|
+| `from` | inclusive lower bound. Defaults to start-of-today. |
+| `to` | exclusive upper bound. Omit for "up to now". |
+
+A few common call shapes:
+
+```
+GET /payment/dashboard                              # today (default)
+GET /payment/dashboard?from=2026-12-01              # since Dec 1, up to now
+GET /payment/dashboard?from=2026-12-01&to=2026-12-08 # Dec 1..Dec 7 inclusive
+GET /payment/dashboard?from=2026-12-05&to=2026-12-06 # one specific day
+```
+
+`to <= from` → **400 `DASHBOARD_RANGE_INVALID`**.
+
+**Response**
 
 ```json
 {
   "success": true,
   "data": {
-    "windowStart": "2026-12-04T00:00:00.000Z",
+    "windowStart": "2026-12-01T00:00:00+02:00",
+    "windowEnd":   "2026-12-08T00:00:00+02:00",
     "total": 7, "success": 4, "pending": 2, "failed": 1,
     "totalAmount": 1700.0, "successAmount": 1000.0,
     "byMethod": [
@@ -510,6 +584,12 @@ auth payload, and user ids are kept out of response bodies).
   }
 }
 ```
+
+- Both window bounds carry the server's **Kigali offset (`+02:00`)** — read them as local
+  time, no UTC-to-local conversion needed.
+- `windowEnd` is `null` on the default (today, open-ended) call.
+- `byMethod` / `byStatus` are unsorted; sort client-side if you want a fixed UI order.
+- Empty bucket means zero rows — a method/status with no activity simply won't appear.
 
 ### 3.6 `GET /api/v1/payment/checkBalance?type=vehicle&account={numberPlate}` 🔒
 
@@ -673,40 +753,38 @@ Returns the plate-pattern catalog for client-side validation.
   "success": true,
   "data": {
     "content": [
-      {
-        "id": "...",
-        "country": "Rwanda",
-        "countryCode": "RW",
-        "flagLocal": "🇷🇼",
-        "sortOrder": 1,
+      { "id": "...", "country": "Rwanda",      "countryCode": "RW",    "flagLocal": "🇷🇼", "sortOrder": 1,
         "patterns": [
-          "^R[A-Z]{2}\\d{3}[A-Z]$",
-          "^R[A-Z]{2}\\d{3,4}$",
-          "^GR\\s?\\d{3,4}$",
-          "^UN\\s?\\d{3,4}$",
-          "^CD\\s?\\d{3,4}$",
-          "^IT\\s?\\d{3,4}$"
-        ]
-      },
-      {
-        "id": "...",
-        "country": "Others",
-        "countryCode": "OTHER",
-        "flagLocal": "🌐",
-        "sortOrder": 99,
-        "patterns": []
-      }
+          "^R[A-C][A-Z][0-9]{3}[A-Z]$",
+          "^R[A-Z][0-9]{3}[A-Z]$",
+          "^RNP[0-9]{3}[A-Z]$",
+          "^RDF[0-9]{3}[A-Z]$",
+          "^GOV[0-9]{3}[A-Z]{2}$",
+          "^GR[0-9]{3}[A-Z]$",
+          "^IT[0-9]{3}[A-Z]{1,2}$"
+        ] },
+      { "id": "...", "country": "Burundi",     "countryCode": "BI",    "flagLocal": "🇧🇮", "sortOrder": 2,
+        "patterns": ["^BU[A-Z][0-9]{4}[A-Z]$", "^BU[A-Z]{2}[0-9]{4}$"] },
+      { "id": "...", "country": "Uganda",      "countryCode": "UG",    "flagLocal": "🇺🇬", "sortOrder": 3,
+        "patterns": ["^U[A-Z][0-9]{3}[A-Z]$", "^U[A-Z]{2}[0-9]{3}[A-Z]$"] },
+      { "id": "...", "country": "Tanzania",    "countryCode": "TZ",    "flagLocal": "🇹🇿", "sortOrder": 4,
+        "patterns": [
+          "^[A-Z]{3}[0-9]{4}$", "^T[0-9]{3}[A-Z]{3}$", "^[A-Z][0-9]{3}[A-Z]{3}$",
+          "^T[A-Z]{2}[0-9]{3}$", "^[A-Z]{2}[A-Z]{5}$", "^T[0-9]{4}[A-Z]{3}$"
+        ] },
+      { "id": "...", "country": "South Sudan", "countryCode": "SS",    "flagLocal": "🇸🇸", "sortOrder": 5,
+        "patterns": ["^SSD[0-9]{3}[A-Z]{1,2}$", "^SSC[0-9]{3}[A-Z]$", "^CE[0-9]{3}[A-Z]{1,2}$"] },
+      { "id": "...", "country": "Others",      "countryCode": "OTHER", "flagLocal": "🌐", "sortOrder": 6,
+        "patterns": [] }
     ]
   }
 }
 ```
 
-Patterns are Java-flavour regex. OR-join them into a single pattern for lightweight
-client-side validation; always still post to `/park-in` with the `countryCode` so the server
-runs its authoritative check.
-
-**Sentinel**: `OTHER` means "pass-through" — the server skips regex validation when
-`countryCode=OTHER` is sent on park-in.
+- Six countries seeded by default: RW, BI, UG, TZ, SS, OTHER. Patterns are Java-flavour regex.
+- `flagLocal` is the **country-flag emoji** (`🇷🇼`, `🇧🇮`, …). Render it as text (TextView / `Text` in Compose) — don't try to resolve it to a drawable.
+- OR-join the patterns client-side for lightweight validation; **always still post to `/park-in` with the `countryCode`** so the server runs its authoritative check.
+- **Sentinel**: `OTHER` = "pass-through" — the server skips regex validation when `countryCode=OTHER` is sent on park-in.
 
 ---
 
@@ -733,15 +811,25 @@ Each entry in `formConfig` has this shape:
     "value": "2484",
     "generator": "UUID" | "NOW_ISO" | "NOW_EPOCH_SECONDS" | "NOW_UPSTREAM_DATETIME" | "TXN_ID"
   },
-  "isVisible": true
+  "isVisible": true,
+  "order": 0,
+  "isEditable": true
 }
 ```
+
+**New keys** (added 2026-12-08):
+
+- `order` — ascending display order, ties broken by array position. The server uses `0..10` for visible primary inputs, `90..99` for low-priority visible inputs (description-style), `100+` for hidden server-sourced fields. **Sort the list by `order` before rendering.** A `null` or missing value should be treated as "last".
+- `isEditable` — whether the UI should allow the user to change the value. `false` ⇒ render as read-only (grey out, disable keyboard). Today's usage:
+  - Plate number (`dest_plate_num` on CASH, `destAccountId` on MoMo) is `isVisible: true` + `isEditable: false` — shown pre-filled from the dues-check screen, locked.
+  - Every server-sourced field (`TOKEN` / `STATIC` / `AUTO` / `FORM_OR_AUTO`) is `isEditable: false`.
 
 **Rendering rules the mobile MUST follow**:
 
 | Condition | What the mobile does |
 |---|---|
-| `isVisible == true` **AND** `source == FORM` | Render an input. Required if `validation.required` is missing or true. Enforce `type`, `regex`, `min`, `max` client-side. Submit as `form[fieldName]`. |
+| `isVisible == true` **AND** `source == FORM` **AND** `isEditable == true` | Render a normal input. Required if `validation.required` is missing or true. Enforce `type`, `regex`, `min`, `max` client-side. Submit as `form[fieldName]`. |
+| `isVisible == true` **AND** `source == FORM` **AND** `isEditable == false` | Render a read-only field pre-filled from upstream context (the mobile already knows the value — plate from the dues-check screen, for instance). Still submit it in `form[fieldName]`. |
 | `isVisible == true` **AND** `source != FORM` | **Do not render — do not submit.** These are server-provided values that happen to be flagged visible for operator inspection; the server rejects attempts to override them. (Current catalog has none; included for completeness.) |
 | `isVisible == false` **AND** `source == FORM` | Don't render. **Also don't submit automatically** — this is a server-recognised FORM field with a special purpose (today: `parkingLogId`). Submit only when the business flow calls for it (see "parkingLogId rule" below). |
 | `isVisible == false` **AND** `source == TOKEN` | Backend resolves from the session. Mobile ignores entirely. |
@@ -1037,12 +1125,38 @@ uses it as the upstream correlation id.
 | Plate patterns | hardcoded in app | `/parkingManager/pattern/filter` catalog (seeded RW + OTHER) |
 | Error envelope | mixed shapes | always `{success, message, errors[], timestamp}` |
 
+### Since 0.0.2 (deltas worth re-reading for the client)
+
+- **JWT `sub` is now a pseudonym**, not the raw userId. Shape `u_<base64url-22>`.
+  Stable per user across sessions, opaque to peers. See §1.1. The real userId
+  does not appear in any response body.
+- **Parking responses are a flat DTO** (§2.1 / §2.2). No more `parkInSession` /
+  `parkOutSession` objects — only `parkInSessionId` / `parkOutSessionId`. No
+  billing internals. Plate / tariff / payable info all present. `payableAmount`
+  is server-computed; never derive it client-side.
+- **Payment transaction GET** hides `rawRequest`, `rawResponse`, `requestContext`
+  (§3.2). The parsed `mappedResponse` is still returned.
+- **MoMo `REQUESTSTATUS=307`** is now a terminal failure with
+  `errorCode: "MOMO_UNKNOWN_SP_REQUEST"` instead of the generic `UPSTREAM_200`.
+- **Payment form fields now carry `order` + `isEditable`** (§5). Sort by
+  `order` before rendering; treat `isEditable: false` as read-only. The plate
+  on both CASH and MoMo forms is now `isEditable: false` (pre-filled + locked).
+- **MoMo MSISDN accepts both local (`07…`, 10 digits) and international
+  (`2507…`, 12 digits) forms.** Field type is `NUMBER`.
+- **Dashboard supports `from` / `to` date range** (§3.5) and emits window
+  bounds in Kigali local offset (`+02:00`) rather than UTC.
+- **Plate patterns catalog has 6 countries now** (RW, BI, UG, TZ, SS, OTHER)
+  with country-flag emojis in `flagLocal` (§4.3).
+- **Tariff config carries `currency`** (default `"RWF"`) so the client can
+  format amounts without a separate lookup.
+
 ---
 
 ## 10. Dev / staging info
 
-- Base URL (dev): `http://localhost:9099/parkingManager`
+- Base URL (test server, through Kong): `https://api-misic.galaxygroup.biz/parkingManager`
+- Base URL (dev, direct): `http://localhost:9099/parkingManager`
 - Health: `GET /management/health`
 - OpenAPI JSON: `GET /v3/api-docs` — importable into Postman / Insomnia
 - Swagger UI: `GET /swagger-ui.html`
-- Test credentials for staging: ask ops
+- Test credentials for staging: ask ops (phone `0785534672`, pin `0000` — role 4)
