@@ -96,6 +96,14 @@ public class PaymentDefaultsSeeder {
         this.jdbc = new JdbcTemplate(ds);
     }
 
+    /**
+     * Idempotent boot seed. Each seeder is "insert-if-missing / revive-if-soft-deleted";
+     * operator edits on existing rows are NEVER overwritten. If we need to push a config
+     * change to already-deployed boxes, do it via a conditional migration (only touch
+     * rows that still match the stale shape, e.g. {@code WHERE field = '<old>'}) rather
+     * than a blanket UPDATE. See {@code backfillIconIfMissing} in ParkingDefaultsSeeder
+     * for the pattern.
+     */
     @PostConstruct
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public void seed() {
@@ -103,14 +111,9 @@ public class PaymentDefaultsSeeder {
         seedTemplateMomo();
         seedTemplateRecon();
         seedTemplateCheckStatus();
-        refreshManualPaymentContract();
         seedMethodCash();
         seedMethodMtn();
         seedMethodAirtel();
-        refreshCashFormConfig();
-        refreshMomoFormConfigs();
-        refreshMomoCheckStatusWiring();
-        refreshMomoSuccessCriteria();
     }
 
     /* --------- recon + check-status templates (both hit /payments/paymentTransactions) --------- */
@@ -222,89 +225,6 @@ public class PaymentDefaultsSeeder {
                 timeoutMs, name);
         log.info("revived soft-deleted integration template {} (left disabled)", name);
         return true;
-    }
-
-    /**
-     * Earlier seeds set CASH paymentDate/savedDate to generator NOW_ISO which emits ISO-8601
-     * with microseconds; KVCS manual-payment refuses that (code 105 — bad date format).
-     * Also overrides the correlation convention (id/paymentRef) on older rows so they pick up
-     * the parking-log-aware mapping. Idempotent.
-     */
-    private void refreshCashFormConfig() {
-        jdbc.update(
-                "UPDATE payment_methods SET form_config = ?, updated_date = NOW() " +
-                        "WHERE name = ? AND deleted_at IS NULL",
-                UtilSerializer.toJsonString(cashFormConfig()), METHOD_CASH);
-    }
-
-    /**
-     * Refresh MOMO method form_configs so existing rows pick up the new correlation convention
-     * (destChargeId = FORM_OR_AUTO on parkingLogId; paymentRef = TXN_ID). Also keeps the
-     * paymentSPId STATIC matching the current constants in case operators rotated them.
-     */
-    private void refreshMomoFormConfigs() {
-        jdbc.update(
-                "UPDATE payment_methods SET form_config = ?, updated_date = NOW() " +
-                        "WHERE name = ? AND deleted_at IS NULL",
-                UtilSerializer.toJsonString(momoFormConfig(PAYMENT_SP_ID_MTN)), METHOD_MTN);
-        jdbc.update(
-                "UPDATE payment_methods SET form_config = ?, updated_date = NOW() " +
-                        "WHERE name = ? AND deleted_at IS NULL",
-                UtilSerializer.toJsonString(momoFormConfig(PAYMENT_SP_ID_AIRTEL)), METHOD_AIRTEL);
-    }
-
-    /**
-     * Point {@code MOMO_MTN} and {@code MOMO_AIRTEL} at the shared check-status template +
-     * carry its retry knobs. Template itself ships disabled; the scheduler short-circuits on
-     * disabled templates so wiring the method side early is safe. When ops are ready to run
-     * the status loop, flip {@code integration_templates.enabled=TRUE} on {@code misic-payment-check-status}.
-     */
-    private void refreshMomoCheckStatusWiring() {
-        String cfg = UtilSerializer.toJsonString(linked(
-                Map.entry("maxRetries",        12),
-                Map.entry("initialWaitMs",     30_000L),
-                Map.entry("backoffMultiplier", 1.5),
-                Map.entry("maxWaitMs",         300_000L)));
-        for (String methodName : new String[]{METHOD_MTN, METHOD_AIRTEL}) {
-            jdbc.update(
-                    "UPDATE payment_methods SET check_status_template = ?, check_status_config = ?, " +
-                            "updated_date = NOW() WHERE name = ? AND deleted_at IS NULL",
-                    TPL_CHECK_STATUS, cfg, methodName);
-        }
-    }
-
-    /**
-     * Re-apply the MOMO template's success + error mappings so already-seeded boxes converge
-     * on the current contract without a manual SQL patch. Idempotent.
-     *
-     * <p>History: an earlier revision added 307 to the success whitelist as a pending state;
-     * the upstream team then clarified 307 is a terminal failure. Keeping this migration in
-     * place ensures boxes that ran the intermediate version roll back to {"200","301"} + get
-     * the 307 error row.
-     */
-    private void refreshMomoSuccessCriteria() {
-        jdbc.update(
-                "UPDATE integration_templates SET success_criteria = ?, error_mapping = ?, " +
-                        "updated_date = NOW() WHERE name = ? AND deleted_at IS NULL",
-                UtilSerializer.toJsonString(momoSuccess()),
-                UtilSerializer.toJsonString(momoErrorMapping()),
-                TPL_MOMO);
-    }
-
-    /**
-     * Re-apply success / response / error mapping on the manual-payment template. The upstream
-     * envelope wraps the payload under {@code manualPaymentDisplayDetails} and signals
-     * success via {@code status.code == "100"}; earlier seeds treated any HTTP 200 as success,
-     * which caused bad-request responses (status.code=105) to land as SUCCESS. Idempotent.
-     */
-    private void refreshManualPaymentContract() {
-        jdbc.update(
-                "UPDATE integration_templates SET success_criteria = ?, response_mapping = ?, " +
-                        "error_mapping = ?, updated_date = NOW() WHERE name = ? AND deleted_at IS NULL",
-                UtilSerializer.toJsonString(manualSuccess()),
-                UtilSerializer.toJsonString(manualResponseMapping()),
-                UtilSerializer.toJsonString(manualErrorMapping()),
-                TPL_MANUAL);
     }
 
     /* --------- integration templates --------- */
@@ -633,41 +553,49 @@ public class PaymentDefaultsSeeder {
      * omits it and the server fills in the transaction id instead.
      */
 
+    // ------------------------------------------------------------------------------------
+    // Order + isEditable conventions for the two form configs below:
+    //   order: ascending, 0 = topmost. Visible user-facing fields use 0..10, description-
+    //          style fields at the bottom use 90..99, hidden server-sourced fields use 100+.
+    //   isEditable: true for FORM-sourced visible inputs; false for everything server-
+    //          resolves (AUTO / TOKEN / STATIC) so the UI renders them read-only when shown.
+    // ------------------------------------------------------------------------------------
+
     private static List<Map<String, Object>> cashFormConfig() {
         return List.of(
-                formField("amount",          "Amount",            "NUMBER", "^\\d+(\\.\\d{1,2})?$", 1, 10,  true,  source("FORM", null, null, null)),
-                formField("dest_plate_num",  "Plate number",      "TEXT",   null,                   1, 16,  true,  source("FORM", null, null, null)),
-                formField("paid_by",         "Paid by (optional)","TEXT",   null,                   0, 120, false, source("FORM", null, null, null)),
+                formField("amount",          "Amount",            "NUMBER", "^\\d+(\\.\\d{1,2})?$", 1, 10,  true,   0,   true,  source("FORM", null, null, null)),
+                formField("dest_plate_num",  "Plate number",      "TEXT",   null,                   1, 16,  true,   1,   true,  source("FORM", null, null, null)),
+                formField("paid_by",         "Paid by (optional)","TEXT",   null,                   0, 120, false,  99,  true,  source("FORM", null, null, null)),
                 // Optional — client sends when a parking log is in play; else server fills via FORM_OR_AUTO on paymentRef.
-                formField("parkingLogId",    null,                "TEXT",   null,                   0, 60,  false, source("FORM", null, null, null)),
+                formField("parkingLogId",    null,                "TEXT",   null,                   0, 60,  false,  100, false, source("FORM", null, null, null)),
                 // paymentRef = parkingLogId when available, else PaymentTransaction.id
-                formField("paymentRef",      null,                "TEXT",   null,                   1, 60,  false, source("FORM_OR_AUTO", "parkingLogId", null, "TXN_ID")),
+                formField("paymentRef",      null,                "TEXT",   null,                   1, 60,  false,  101, false, source("FORM_OR_AUTO", "parkingLogId", null, "TXN_ID")),
                 // id = PaymentTransaction.id (always)
-                formField("id",              null,                "TEXT",   null,                   1, 60,  false, source("AUTO", null, null, "TXN_ID")),
-                formField("paymentDate",     null,                "TEXT",   null,                   0, 40,  false, source("AUTO", null, null, "NOW_UPSTREAM_DATETIME")),
-                formField("savedDate",       null,                "TEXT",   null,                   0, 40,  false, source("AUTO", null, null, "NOW_UPSTREAM_DATETIME")),
-                formField("savedBy",         null,                "TEXT",   null,                   1, 40,  false, source("TOKEN", "userId", null, null)),
-                formField("savedByUserId",   null,                "TEXT",   null,                   1, 40,  false, source("TOKEN", "userId", null, null)),
-                formField("savedByUserName", null,                "TEXT",   null,                   1, 40,  false, source("TOKEN", "userId", null, null)),
-                formField("savedByName",     null,                "TEXT",   null,                   0, 120, false, source("TOKEN", "names", null, null))
+                formField("id",              null,                "TEXT",   null,                   1, 60,  false,  102, false, source("AUTO", null, null, "TXN_ID")),
+                formField("paymentDate",     null,                "TEXT",   null,                   0, 40,  false,  103, false, source("AUTO", null, null, "NOW_UPSTREAM_DATETIME")),
+                formField("savedDate",       null,                "TEXT",   null,                   0, 40,  false,  104, false, source("AUTO", null, null, "NOW_UPSTREAM_DATETIME")),
+                formField("savedBy",         null,                "TEXT",   null,                   1, 40,  false,  105, false, source("TOKEN", "userId", null, null)),
+                formField("savedByUserId",   null,                "TEXT",   null,                   1, 40,  false,  106, false, source("TOKEN", "userId", null, null)),
+                formField("savedByUserName", null,                "TEXT",   null,                   1, 40,  false,  107, false, source("TOKEN", "userId", null, null)),
+                formField("savedByName",     null,                "TEXT",   null,                   0, 120, false,  108, false, source("TOKEN", "names", null, null))
         );
     }
 
     private static List<Map<String, Object>> momoFormConfig(String paymentSPId) {
         return List.of(
-                formField("amount",             "Amount",         "NUMBER", "^\\d+$",              1, 10,  true,  source("FORM", null, null, null)),
-                formField("paymentSPAccountId", "Payer MSISDN",   "TEXT",   "^2507[2-9]\\d{7}$", 12, 12,  true,  source("FORM", null, null, null)),
-                formField("destAccountId",     "Plate number",    "TEXT",   null,                 1, 16,  true,  source("FORM", null, null, null)),
-                formField("descr",             "Description",     "TEXT",   null,                 1, 60,  true,  source("FORM", null, null, null)),
+                formField("paymentSPAccountId", "Payer MSISDN",   "TEXT",   "^2507[2-9]\\d{7}$", 12, 12,  true,   0,   true,  source("FORM", null, null, null)),
+                formField("amount",             "Amount",         "NUMBER", "^\\d+$",              1, 10,  true,   1,   true,  source("FORM", null, null, null)),
+                formField("destAccountId",     "Plate number",    "TEXT",   null,                 1, 16,  true,   2,   true,  source("FORM", null, null, null)),
+                formField("descr",             "Description",     "TEXT",   null,                 1, 60,  true,   99,  true,  source("FORM", null, null, null)),
                 // Optional — client sends when a parking log is in play; else server uses TXN_ID for destChargeId.
-                formField("parkingLogId",      null,              "TEXT",   null,                 0, 60,  false, source("FORM", null, null, null)),
+                formField("parkingLogId",      null,              "TEXT",   null,                 0, 60,  false,  100, false, source("FORM", null, null, null)),
                 // destChargeId = parkingLogId when available, else PaymentTransaction.id
-                formField("destChargeId",      null,              "TEXT",   null,                 1, 120, false, source("FORM_OR_AUTO", "parkingLogId", null, "TXN_ID")),
+                formField("destChargeId",      null,              "TEXT",   null,                 1, 120, false,  101, false, source("FORM_OR_AUTO", "parkingLogId", null, "TXN_ID")),
                 // paymentRef = PaymentTransaction.id (upstream team will honour it across channels)
-                formField("paymentRef",        null,              "TEXT",   null,                 1, 60,  false, source("AUTO", null, null, "TXN_ID")),
-                formField("paymentSPId",       null,              "TEXT",   null,                 0, 8,   false, source("STATIC", null, paymentSPId, null)),
-                formField("initiatedByUserId", null,              "TEXT",   null,                 1, 40,  false, source("TOKEN", "userId", null, null)),
-                formField("initiatedByMsisdn", null,              "TEXT",   null,                 1, 20,  false, source("TOKEN", "phoneNumber", null, null))
+                formField("paymentRef",        null,              "TEXT",   null,                 1, 60,  false,  102, false, source("AUTO", null, null, "TXN_ID")),
+                formField("paymentSPId",       null,              "TEXT",   null,                 0, 8,   false,  103, false, source("STATIC", null, paymentSPId, null)),
+                formField("initiatedByUserId", null,              "TEXT",   null,                 1, 40,  false,  104, false, source("TOKEN", "userId", null, null)),
+                formField("initiatedByMsisdn", null,              "TEXT",   null,                 1, 20,  false,  105, false, source("TOKEN", "phoneNumber", null, null))
         );
     }
 
@@ -688,6 +616,7 @@ public class PaymentDefaultsSeeder {
 
     private static Map<String, Object> formField(String name, String alias, String type, String regex,
                                                  int min, int max, boolean visible,
+                                                 int order, boolean editable,
                                                  Map<String, Object> valueSrc) {
         Map<String, Object> validation = new LinkedHashMap<>();
         if (regex != null) validation.put("regex", regex);
@@ -702,7 +631,9 @@ public class PaymentDefaultsSeeder {
                         Map.entry("validation", validation)
                 )),
                 Map.entry("value", valueSrc),
-                Map.entry("isVisible", visible)
+                Map.entry("isVisible", visible),
+                Map.entry("order", order),
+                Map.entry("isEditable", editable)
         );
     }
 
