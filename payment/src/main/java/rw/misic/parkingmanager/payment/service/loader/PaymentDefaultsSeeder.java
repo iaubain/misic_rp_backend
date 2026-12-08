@@ -110,6 +110,7 @@ public class PaymentDefaultsSeeder {
         refreshCashFormConfig();
         refreshMomoFormConfigs();
         refreshMomoCheckStatusWiring();
+        refreshMomoSuccessCriteria();
     }
 
     /* --------- recon + check-status templates (both hit /payments/paymentTransactions) --------- */
@@ -270,6 +271,20 @@ public class PaymentDefaultsSeeder {
                             "updated_date = NOW() WHERE name = ? AND deleted_at IS NULL",
                     TPL_CHECK_STATUS, cfg, methodName);
         }
+    }
+
+    /**
+     * Re-apply the MOMO template's success criteria so already-seeded boxes pick up new
+     * accepted-but-pending codes without a manual SQL patch. Earlier versions only accepted
+     * REQUESTSTATUS in {"200","301"}; the live gateway also returns 307 for "unknown/new SP
+     * request" which is a legit pending state. Idempotent.
+     */
+    private void refreshMomoSuccessCriteria() {
+        jdbc.update(
+                "UPDATE integration_templates SET success_criteria = ?, updated_date = NOW() " +
+                        "WHERE name = ? AND deleted_at IS NULL",
+                UtilSerializer.toJsonString(momoSuccess()),
+                TPL_MOMO);
     }
 
     /**
@@ -443,12 +458,17 @@ public class PaymentDefaultsSeeder {
     }
 
     private static Object momoSuccess() {
-        // 200 + REQUESTSTATUS in {"200","301"} (immediate OK or pending-PIN). Other codes are failures.
+        // 200 + REQUESTSTATUS in {"200","301","307"}:
+        //   200 — immediate OK (synchronous success)
+        //   301 — PIN prompt pushed, waiting on subscriber
+        //   307 — "Unknown/new SP request for payment response status" — gateway accepted,
+        //          outcome still pending (treated same as 301 on our side)
+        // Everything else is terminal failure and falls through to {@link #momoErrorMapping}.
         return linked(
                 Map.entry("expectedStatus", List.of(200)),
                 Map.entry("bodyConditions", List.of(
                         linked(Map.entry("path", "$.REQUESTSTATUS"), Map.entry("op", "IN"),
-                                Map.entry("value", List.of("200", "301")))
+                                Map.entry("value", List.of("200", "301", "307")))
                 ))
         );
     }

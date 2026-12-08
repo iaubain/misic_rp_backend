@@ -43,6 +43,14 @@ public class PaymentInitiator {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentInitiator.class);
 
+    /**
+     * MoMo REQUESTSTATUS codes that mean "accepted, outcome still pending" — we park the
+     * transaction in PENDING_UPSTREAM and let the status-check scheduler poll until a
+     * terminal code lands. Kept here rather than in the integration template because the
+     * template's success/error mappings are by-value; this is the middle category.
+     */
+    private static final java.util.Set<String> PENDING_STATUS_HINTS = java.util.Set.of("301", "307");
+
     private final PaymentMethodReadRepository methodRepo;
     private final PaymentTransactionReadRepository txnReadRepo;
     private final PaymentTransactionWriteRepository txnRepo;
@@ -189,8 +197,12 @@ public class PaymentInitiator {
             txn.setMappedResponse(UtilSerializer.toJsonNode(result.mappedResponse()));
             Object ref = result.mappedResponse().get("upstreamRef");
             if (ref != null) txn.setUpstreamRef(String.valueOf(ref));
+            // MoMo signals "accepted, still in flight" with either 301 (PIN prompt pushed) or
+            // 307 (unknown/new SP request). Both mean: the gateway took the request but the
+            // subscriber hasn't confirmed yet, so we park in PENDING_UPSTREAM and let the
+            // check-status scheduler poll until a terminal code lands.
             Object statusHint = result.mappedResponse().get("statusHint");
-            if (statusHint != null && "301".equals(String.valueOf(statusHint))) {
+            if (statusHint != null && PENDING_STATUS_HINTS.contains(String.valueOf(statusHint))) {
                 moveToPendingUpstream(txn, method);
                 return txnRepo.save(txn);
             }
