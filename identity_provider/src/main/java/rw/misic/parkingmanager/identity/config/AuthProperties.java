@@ -24,8 +24,10 @@ public class AuthProperties {
 
     /**
      * Server-side secret mixed with the device id to derive a per-session HS256 key.
-     * MUST be overridden in production via {@code IDENTITY_JWT_SERVER_KEY} — the default
-     * is a placeholder suitable only for local development.
+     * MUST be overridden in production via {@code IDENTITY_AUTH_JWT_SERVER_KEY}
+     * (prefix is {@code identity.auth}; Spring relaxed binding converts
+     *  {@code identity.auth.jwt-server-key} ↔ {@code IDENTITY_AUTH_JWT_SERVER_KEY}).
+     * The default is a placeholder suitable only for local development.
      */
     private String jwtServerKey = "dev-only-change-me";
 

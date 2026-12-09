@@ -136,7 +136,7 @@ public final class UtilJwt {
      */
     public static String digestUserId(String serverKey, String userId) {
         if (serverKey == null || serverKey.isBlank()) {
-            throw new IllegalStateException("IDENTITY_JWT_SERVER_KEY is not configured");
+            throw new IllegalStateException("IDENTITY_AUTH_JWT_SERVER_KEY is not configured");
         }
         if (userId == null || userId.isBlank()) {
             throw new IllegalArgumentException("userId is required");
@@ -164,7 +164,7 @@ public final class UtilJwt {
      */
     public static String deriveSessionSecret(String serverKey, String deviceId, String sessionId, String salt) {
         if (serverKey == null || serverKey.isBlank()) {
-            throw new IllegalStateException("IDENTITY_JWT_SERVER_KEY is not configured");
+            throw new IllegalStateException("IDENTITY_AUTH_JWT_SERVER_KEY is not configured");
         }
         if (deviceId == null || deviceId.isBlank()) {
             throw ApplicationException.badRequest("DEVICE_ID_REQUIRED", "device.id is required to derive a session secret");
