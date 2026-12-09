@@ -1013,7 +1013,52 @@ Fires when a session is killed by another device or forcibly ended.
 
 **Mobile**: if `session_id` matches the device's current session → wipe local state and navigate to login.
 
-### 7.5 Mobile router skeleton
+### 7.5 `LOCATION_PROBE` — silent GPS nudge
+
+Fires when the server hasn't seen a location fix for this device in the last
+`LOCATION_PROBE_STALE_MINUTES` minutes (default 60). Sent every
+`IDENTITY_AUTH_LOCATION_PROBE_CRON` tick (default every 2h) to **stale** devices only.
+
+**notification** — none. This is a **data-only** FCM — no title, no body, no sound, no
+tray entry on Android. The mobile wakes up, reads the data payload, and replies with a
+fresh `POST /api/v1/location` (§10.1).
+
+**data block**
+
+| key | value |
+|---|---|
+| `type` | `"LOCATION_PROBE"` |
+| `event_id` | — (one per dispatch, useful for log correlation) |
+| `session_id` | your current session id |
+| `device_serial_number` | your `X-Device-Id` — handy when a device has multiple accounts |
+
+**Delivery properties** — `priority: HIGH`, `ttl: 600s` (10 min). After 10 min the
+probe is dropped by FCM — the next probe cycle will try again anyway, no point
+delivering stale ones.
+
+**Mobile reaction**:
+
+1. Receive `LOCATION_PROBE` (no visible notification — handle in the data callback).
+2. Request a one-shot fine location fix. Android: `FusedLocationProviderClient.getCurrentLocation(PRIORITY_HIGH_ACCURACY, …)`.
+3. Call `POST /api/v1/location` with the fix. Set `device.appStatus` to whatever matches
+   now (foreground / background), and `device.sessionStatus = "ACTIVE"` since the probe
+   proves the session is still valid.
+4. Done — the server stamps `location_update_timestamp` on your session, which keeps
+   you out of the next probe cycle for another `LOCATION_PROBE_STALE_MINUTES`.
+
+**What if the user denied location permission?** — ignore the probe silently. The backend
+will keep sending them (every 2h by default); if operator tooling cares, it'll see
+"device has firebase token but never sends fixes" and follow up operationally.
+
+**What if we can't get a fix within a reasonable window?** — don't call `/location` with
+stale cached data. Just drop the probe; the next cycle will retry. Operator-side
+dashboards will surface "quiet device" via `locationUpdateTimestamp` null / old.
+
+**Idempotency** — probes aren't deduplicated. If you receive two in quick succession
+(rare, but possible on a dodgy mobile network), respond to one and discard the other —
+the server is fine with any response, not expecting one per probe.
+
+### 7.6 Mobile router skeleton
 
 ```js
 function onFcmMessage(remoteMessage) {
@@ -1023,6 +1068,7 @@ function onFcmMessage(remoteMessage) {
     case "PARK_IN_CONFIRMATION":  return handleParkInConfirmation(remoteMessage.data);
     case "PARK_OUT_COMPLETED":    return handleParkOutReceipt(remoteMessage.data);
     case "SESSION_LOGGED_OUT":    return handleSessionTerminated(remoteMessage.data);
+    case "LOCATION_PROBE":        return handleLocationProbe(remoteMessage.data);   // silent
     default:
       console.warn("unknown FCM type", type, remoteMessage);
   }
@@ -1164,6 +1210,11 @@ uses it as the upstream correlation id.
   `appStatus` and `sessionStatus` — used by the location flow, ignored by
   auth. Server keeps the 5 most recent fixes per device live; older rows
   are archived every 30 min.
+- **`LOCATION_PROBE` silent FCM (§7.5)** — server pings any device that
+  hasn't posted a fix in the last 60 min (configurable), every 2h
+  (configurable). Mobile reacts by sending one fresh `/location` POST.
+  Data-only push — no visible notification. Required handling in the
+  FCM message router.
 - **Dashboard supports `from` / `to` date range** (§3.5) and emits window
   bounds in Kigali local offset (`+02:00`) rather than UTC.
 - **Plate patterns catalog has 6 countries now** (RW, BI, UG, TZ, SS, OTHER)
@@ -1266,7 +1317,20 @@ Useful filter fields: `deviceSerialNumber`, `sessionId`, `createdDate`, `created
 - **On logout / session kill** send one final fix with `sessionStatus: "EXPIRED"` if you can. Nice-to-have, not required.
 - **Buffer offline**: if the device has no network, keep fixes in a local queue and flush on reconnect (same `POST` endpoint, one per fix). The server's archive window of 5-per-device means you can't flood — only the five most recent survive the next sweep.
 
-### 10.4 Archive behaviour (what the mobile should know)
+### 10.4 Server-initiated probe
+
+If the mobile goes quiet (background with the activity-recognition path dormant, battery
+saver, dodgy network), the server pings it on a cron. See **§7.5 `LOCATION_PROBE`** —
+it's a silent FCM data-only push. The mobile replies by `POST`-ing a fresh fix to §10.1.
+
+Behavior at a glance:
+- Server checks every **2h** (`IDENTITY_AUTH_LOCATION_PROBE_CRON`, configurable).
+- For each active session, if the last recorded fix is older than **60 min**
+  (`LOCATION_PROBE_STALE_MINUTES`) or missing, it sends `LOCATION_PROBE`.
+- Devices that have just posted a fix are skipped (server stamps
+  `user_sessions.location_update_timestamp` on every successful `/location` POST).
+
+### 10.5 Archive behaviour (what the mobile should know)
 
 - The server keeps the **5 most recent fixes per device** in the live `user_locations` table. Everything else moves to `user_locations_arch` (not exposed on the API today).
 - The sweep runs every 30 minutes by default. If the dispatch UI queries live fixes and you want them to always see the last 5, that's guaranteed. If the UI wants history beyond that, a future endpoint will read from the archive.

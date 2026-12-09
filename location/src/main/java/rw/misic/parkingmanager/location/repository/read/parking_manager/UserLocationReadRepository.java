@@ -9,10 +9,14 @@ import rw.misic.parkingmanager.utilities.query.FilterableRepository;
 import rw.misic.parkingmanager.utilities.repository.ReadOnlyRepository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface UserLocationReadRepository
         extends ReadOnlyRepository<UserLocation, String>, FilterableRepository<UserLocation> {
+
+    /** Most recent fix for a device — used by the probe listener's staleness check. */
+    Optional<UserLocation> findFirstByDeviceSerialNumberOrderByCreatedDateDesc(String deviceSerialNumber);
 
     /**
      * Picks rows ready to archive — anything with {@code keepPerUser} or more rows

@@ -2,16 +2,19 @@ package rw.misic.parkingmanager.location.service.common;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import rw.misic.parkingmanager.identity_util.IdentityUtil;
 import rw.misic.parkingmanager.identity_util.SessionLite;
+import rw.misic.parkingmanager.identity_util.event.UserLocationRecordedEvent;
 import rw.misic.parkingmanager.location.config.LocationProperties;
 import rw.misic.parkingmanager.location.models.common.CreateUserLocationRequest;
 import rw.misic.parkingmanager.location.models.database.parking_manager.UserLocation;
 import rw.misic.parkingmanager.location.repository.read.parking_manager.UserLocationReadRepository;
 import rw.misic.parkingmanager.location.repository.write.parking_manager.UserLocationWriteRepository;
 import rw.misic.parkingmanager.utilities.UtilSerializer;
+import rw.misic.parkingmanager.utilities.event.DomainEvent;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
 import rw.misic.parkingmanager.utilities.query.PageResponse;
@@ -27,15 +30,18 @@ public class UserLocationServiceImpl implements UserLocationService {
     private final UserLocationReadRepository  readRepo;
     private final IdentityUtil                identity;
     private final LocationProperties          props;
+    private final ApplicationEventPublisher   events;
 
     public UserLocationServiceImpl(UserLocationWriteRepository writeRepo,
                                    UserLocationReadRepository readRepo,
                                    IdentityUtil identity,
-                                   LocationProperties props) {
+                                   LocationProperties props,
+                                   ApplicationEventPublisher events) {
         this.writeRepo = writeRepo;
         this.readRepo = readRepo;
         this.identity = identity;
         this.props = props;
+        this.events = events;
     }
 
     @Override
@@ -52,7 +58,16 @@ public class UserLocationServiceImpl implements UserLocationService {
         row.setDevice(request.device()   == null ? null : UtilSerializer.toJsonNode(request.device()));
         row.setLocation(UtilSerializer.toJsonNode(request.location()));
         row.setCreatedBy(session.userId());
-        return writeRepo.save(row);
+        UserLocation saved = writeRepo.save(row);
+        // Lowest-priority metadata hook for identity — stamp location_update_timestamp on
+        // the session so the next probe cycle can skip this device.
+        events.publishEvent(DomainEvent.of(
+                UserLocationRecordedEvent.EVENT_TYPE,
+                "location",
+                saved.getId(),
+                new UserLocationRecordedEvent(session.sessionId(), deviceSerialNumber, saved.getCreatedDate())
+        ));
+        return saved;
     }
 
     @Override

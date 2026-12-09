@@ -36,7 +36,16 @@ public class AuthProperties {
      */
     private String tokenType = "Bearer";
 
-    private Archive archive = new Archive();
+    private Archive       archive       = new Archive();
+    private LocationProbe locationProbe = new LocationProbe();
+
+    @Getter @Setter
+    public static class LocationProbe {
+        /** How often the probe sweep runs. Default every 2 hours. */
+        private String cron = "0 0 */2 * * *";
+        /** Page size for the paginated active-session scan. */
+        private int pageSize = 100;
+    }
 
     @Getter @Setter
     public static class Archive {

@@ -86,6 +86,23 @@ public class NotificationTemplateSeeder {
                                    Map.entry("event_id", "${eventId}"),
                                    Map.entry("session_id", "${sessionId}"))))
             ),
+            /* Silent FCM nudge — asks the mobile to immediately POST /api/v1/location.
+             * No subject/body copy so Android doesn't show a visible notification; data
+             * payload is what the client keys on. TTL short (10 min) because a stale
+             * probe is useless — the next cycle picks the device up anyway. */
+            new Default(
+                    "LOCATION_PROBE",
+                    null,
+                    null,
+                    List.of("FIREBASE"),
+                    linked(Map.entry("priority", "HIGH"),
+                           Map.entry("ttl", "600s"),
+                           Map.entry("data", linked(
+                                   Map.entry("type", "LOCATION_PROBE"),
+                                   Map.entry("event_id", "${eventId}"),
+                                   Map.entry("session_id", "${sessionId}"),
+                                   Map.entry("device_serial_number", "${deviceSerialNumber}"))))
+            ),
             /* ---- Owner-notify SMS: CAR_IN_ACTION  (lang-prefixed names resolved by VehicleOwnerNotifyBridge) ---- */
             new Default(
                     "FR_CAR_IN_ACTION", null,

@@ -102,4 +102,13 @@ public class UserSession extends BaseEntity {
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     @Column(name = "firebase_token", length = 500)
     private String firebaseToken;
+
+    /**
+     * When this session last published a location fix. Updated by the identity module's
+     * lowest-priority {@code UserLocationRecordedListener} on every
+     * {@code location.user.recorded} event. Null means "no fix on record" — the location
+     * probe scheduler treats that as "always stale, always probe".
+     */
+    @Column(name = "location_update_timestamp")
+    private Date locationUpdateTimestamp;
 }

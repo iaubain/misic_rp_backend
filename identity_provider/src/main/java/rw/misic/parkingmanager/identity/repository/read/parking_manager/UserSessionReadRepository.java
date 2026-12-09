@@ -48,4 +48,21 @@ public interface UserSessionReadRepository
             @Param("killedOlderThan") Date killedOlderThan,
             @Param("expiredOlderThan") Date expiredOlderThan,
             Pageable pageable);
+
+    /** Paginated scan of currently-active sessions — used by the location-probe scheduler. */
+    @Query("""
+            select s from UserSession s
+             where s.deletedAt is null
+               and s.active = true
+             order by s.sessionStarts asc
+            """)
+    List<UserSession> findActivePaged(Pageable pageable);
+
+    /** Count of active sessions — used by the probe scheduler to compute total pages. */
+    @Query("""
+            select count(s) from UserSession s
+             where s.deletedAt is null
+               and s.active = true
+            """)
+    long countActive();
 }

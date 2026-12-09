@@ -21,6 +21,17 @@ public class LocationProperties {
 
     private Filter   filter   = new Filter();
     private Archive  archive  = new Archive();
+    private Probe    probe    = new Probe();
+
+    @Getter @Setter
+    public static class Probe {
+        /** A device is considered "stale" (needs an FCM nudge) when its most recent
+         *  fix is older than this many minutes — or has never been recorded.
+         *  Default 60 min. */
+        private int staleMinutes = 60;
+        /** Template name used for the silent FCM push. Must exist in notification_templates. */
+        private String templateName = "LOCATION_PROBE";
+    }
 
     @Getter @Setter
     public static class Filter {
