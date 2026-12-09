@@ -79,41 +79,76 @@ public class PaymentStatusCheckScheduler {
     @SchedulerLock(name = "PaymentStatusCheckScheduler.tick",
             lockAtMostFor = "PT5M", lockAtLeastFor = "PT10S")
     public void tick() {
-        List<PaymentTransaction> due = readRepo.findDueForStatusCheck(
-                PaymentStatus.PENDING_UPSTREAM, new Date(),
-                PageRequest.of(0, props.getStatusCheck().getBatchSize()));
+        List<PaymentTransaction> due = findDue();
         if (due.isEmpty()) return;
         log.info("payment status check: picked {} due row(s)", due.size());
         for (PaymentTransaction t : due) {
             try {
-                checkOne(t);
+                checkOne(t.getId());
             } catch (Exception ex) {
                 log.warn("status check for {} threw: {}", t.getId(), ex.getMessage());
             }
         }
     }
 
+    /** Short read TX — scheduler thread doesn't hold a connection across the loop body. */
+    @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
+    protected List<PaymentTransaction> findDue() {
+        return readRepo.findDueForStatusCheck(
+                PaymentStatus.PENDING_UPSTREAM, new Date(),
+                PageRequest.of(0, props.getStatusCheck().getBatchSize()));
+    }
+
+    /**
+     * Orchestrates one check. NOT {@code @Transactional} at this level — we hand off to three
+     * short TX methods and the HTTP call runs between them with no DB connection held.
+     *
+     * <p>Why this shape: the upstream check-status endpoint is often slow (seconds to minutes),
+     * and Hikari's {@code leakDetectionThresholdMs} fires a warning any time a connection is
+     * held longer than that. Wrapping the HTTP call in {@code @Transactional} pins one write
+     * connection per txn for the full HTTP round-trip; with a modest Hikari pool and a slow
+     * upstream that's a route to pool exhaustion. Splitting isolates the HTTP from DB.
+     */
+    protected void checkOne(String txnId) {
+        PreCheck pre = preCheck(txnId);                     // short write TX
+        if (pre == null || !pre.proceed) return;
+
+        // HTTP outside any TX of ours. The integration layer still opens its own TX for the
+        // call-log insert (follow-up: refactor that too), but at least the scheduler isn't
+        // adding one on top.
+        IntegrationCallResult result = integration.invokeSync(pre.templateName, pre.context, txnId);
+
+        applyResult(txnId, result);                         // short write TX
+    }
+
+    /**
+     * Phase 1 — load the row + its method, decide whether to proceed, and persist any short-
+     * circuit state (no template → clear schedule; disabled template → no-op leave; retry cap
+     * reached → flip to FAILED). Returns the plan for phase 2 only when there's something to call.
+     */
     @Transactional(propagation = Propagation.REQUIRES_NEW,
             transactionManager = "parkingManagerWriteTransactionManager")
-    protected void checkOne(PaymentTransaction txn) {
+    protected PreCheck preCheck(String txnId) {
+        PaymentTransaction txn = writeRepo.findById(txnId).orElse(null);
+        if (txn == null) return null;
+
         PaymentMethod method = methodRepo.findByName(txn.getMethodName()).orElse(null);
         if (method == null || method.getCheckStatusTemplate() == null
                 || method.getCheckStatusTemplate().isBlank()) {
             // Method has no check-status support (or was deleted). Clear the schedule.
             txn.setNextCheckStatusAt(null);
             writeRepo.save(txn);
-            return;
+            return null;
         }
 
-        // Template wired but intentionally disabled (e.g. waiting for upstream green light).
-        // Leave nextCheckStatusAt as-is so the row is picked up again when operators flip it on.
-        // No retry-count bump, no flip to FAILED — stay quiet.
+        // Template wired but intentionally disabled — leave nextCheckStatusAt as-is so the row
+        // is picked up again when operators flip it on. No retry bump, no flip to FAILED.
         boolean templateEnabled = templateRepo.findByName(method.getCheckStatusTemplate())
                 .map(t -> Boolean.TRUE.equals(t.isEnabled())).orElse(false);
         if (!templateEnabled) {
             log.debug("check-status template '{}' is disabled — skipping payment {}",
-                    method.getCheckStatusTemplate(), txn.getId());
-            return;
+                    method.getCheckStatusTemplate(), txnId);
+            return null;
         }
 
         int maxRetries = (int) readLong(method.getCheckStatusConfig(), "maxRetries", 12);
@@ -125,11 +160,23 @@ public class PaymentStatusCheckScheduler {
             PaymentTransaction saved = writeRepo.save(txn);
             publisher.publish(saved);
             log.warn("payment {} exhausted check-status after {} attempts", saved.getId(), saved.getCheckRetryCount());
-            return;
+            return null;
         }
 
-        Map<String, Object> context = buildContext(txn);
-        IntegrationCallResult result = integration.invokeSync(method.getCheckStatusTemplate(), context, txn.getId());
+        return new PreCheck(true, method.getCheckStatusTemplate(), buildContext(txn));
+    }
+
+    /**
+     * Phase 3 — apply the result. Reloads the row (freshness + decoupling from phase-1's TX),
+     * bumps counters, runs the initiator's mapping, schedules next check or publishes terminal.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW,
+            transactionManager = "parkingManagerWriteTransactionManager")
+    protected void applyResult(String txnId, IntegrationCallResult result) {
+        PaymentTransaction txn = writeRepo.findById(txnId).orElse(null);
+        if (txn == null) return;
+        PaymentMethod method = methodRepo.findByName(txn.getMethodName()).orElse(null);
+        if (method == null) return;
 
         txn.setCheckRetryCount(txn.getCheckRetryCount() + 1);
         txn.setLastCheckStatusAt(new Date());
@@ -150,6 +197,9 @@ public class PaymentStatusCheckScheduler {
             publisher.publish(after, result == null ? Map.of() : result.mappedResponse());
         }
     }
+
+    /** Carrier from {@link #preCheck} into {@link #checkOne}'s HTTP phase. */
+    private record PreCheck(boolean proceed, String templateName, Map<String, Object> context) {}
 
     private static final DateTimeFormatter UPSTREAM_DATETIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");

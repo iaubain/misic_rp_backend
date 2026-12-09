@@ -44,7 +44,12 @@ public class DatabaseProperties {
         private long idleTimeoutMs = 600_000;
         private long maxLifetimeMs = 1_800_000;
         private long validationTimeoutMs = 5_000;
-        private long leakDetectionThresholdMs = 60_000;
+        // Bumped from 60s -> 180s to accommodate integration calls where the template-level
+        // @Transactional still holds a connection across a slow upstream HTTP round-trip
+        // (follow-up: refactor IntegrationCallExecutor to persist the call log in a short
+        // TX AFTER the HTTP, not wrap the HTTP in the TX). Until then, 180s gives the
+        // KVCS/MoMo check-status templates room to respond without a false-positive leak warn.
+        private long leakDetectionThresholdMs = 180_000;
         private long initializationFailTimeoutMs = 10_000;
         private String connectionTestQuery;
         private String schema;
