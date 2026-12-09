@@ -85,6 +85,10 @@
             <groupId>rw.misic</groupId>
             <artifactId>payment</artifactId>
         </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>location</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
