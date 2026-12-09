@@ -14,10 +14,10 @@ import rw.misic.parkingmanager.payment.repository.write.parking_manager.PendingT
 import java.util.Date;
 
 /**
- * Housekeeping job — drop {@code pending_transaction_recon} rows whose originating payment is
- * older than the configured expiry. Matched rows are already deleted by the main scheduler at
- * the moment of match; this cleanup catches rows that never matched (upstream never produced a
- * corresponding entry, e.g. the payment really did fail) so the queue doesn't grow without bound.
+ * Housekeeping job — drop {@code pending_transaction_recon} rows that are either (a) older
+ * than the configured expiry (gave up matching) or (b) already marked {@code done = true} by
+ * the recon matcher. The main scheduler flips done but leaves the row in place so there's a
+ * short audit trail of "this one was reconciled"; this job sweeps them a few minutes later.
  */
 @Component
 @ConditionalOnProperty(value = "payment.recon.enabled", havingValue = "true", matchIfMissing = true)

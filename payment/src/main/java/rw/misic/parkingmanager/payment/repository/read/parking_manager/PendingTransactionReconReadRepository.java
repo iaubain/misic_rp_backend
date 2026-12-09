@@ -17,6 +17,7 @@ public interface PendingTransactionReconReadRepository
     @Query("""
             select r from PendingTransactionRecon r
              where r.deletedAt is null
+               and r.done = false
                and r.nextRecon <= :now
              order by r.nextRecon asc
             """)

@@ -51,4 +51,13 @@ public class PendingTransactionRecon extends BaseEntity {
 
     @Column(name = "next_recon", nullable = false)
     private Date nextRecon;
+
+    /**
+     * Terminal flag — set once the recon matcher has flipped the paired PaymentTransaction to
+     * SUCCESS. The row is kept around (not deleted inline) so operators can see "we did
+     * reconcile this one" until the cleanup scheduler sweeps it; findDue excludes {@code done}
+     * rows, so a matched row is never re-polled.
+     */
+    @Column(name = "done", nullable = false)
+    private boolean done = false;
 }

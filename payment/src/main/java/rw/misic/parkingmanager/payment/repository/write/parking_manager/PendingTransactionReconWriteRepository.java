@@ -14,14 +14,15 @@ public interface PendingTransactionReconWriteRepository
         extends JpaRepository<PendingTransactionRecon, String> {
 
     /**
-     * Hard-delete rows whose originating payment is older than the cutoff. Used by the cleanup
-     * scheduler to cap how long we keep retrying — the upstream recon feed's own window is a
-     * couple of days but we stop asking after an hour (default).
+     * Hard-delete rows that are either (a) older than the cutoff (gave-up), or (b) already
+     * marked {@code done = true} by the recon matcher. Matched rows are kept around just long
+     * enough to serve as an audit trail — the cleanup scheduler sweeps them on its next tick.
      */
     @Modifying
     @Query("""
             delete from PendingTransactionRecon r
              where r.reconCreatedAt < :cutoff
+                or r.done = true
             """)
     int deleteStale(@Param("cutoff") Date cutoff);
 }

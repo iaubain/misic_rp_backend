@@ -155,8 +155,10 @@ public class PaymentReconScheduler {
         }
 
         if (anyMatch) {
-            reconWriteRepo.delete(row);
-            log.info("recon {} matched {} item(s); row dropped", reconId, items.size());
+            row.setDone(true);
+            reconWriteRepo.save(row);
+            log.info("recon {} matched {} item(s); row marked done (cleanup will sweep)",
+                    reconId, items.size());
         } else {
             bumpBackoff(row);
         }
