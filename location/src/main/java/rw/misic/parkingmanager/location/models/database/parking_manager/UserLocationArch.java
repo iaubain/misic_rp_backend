@@ -52,6 +52,9 @@ public class UserLocationArch extends BaseEntity {
     @Column(name = "location")
     private JsonNode location;
 
+    @Column(name = "captured_at")
+    private Date capturedAt;
+
     @Column(name = "archived_at", nullable = false)
     private Date archivedAt;
 }

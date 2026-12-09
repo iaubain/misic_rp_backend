@@ -1,7 +1,9 @@
 package rw.misic.parkingmanager.identity.service.common;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import rw.misic.parkingmanager.identity.models.common.SessionPrincipal;
+import rw.misic.parkingmanager.identity.repository.read.parking_manager.UserSessionReadRepository;
 import rw.misic.parkingmanager.identity_util.IdentityUtil;
 import rw.misic.parkingmanager.identity_util.SessionLite;
 
@@ -19,10 +21,13 @@ import java.util.Optional;
 @Service
 public class IdentityUtilImpl implements IdentityUtil {
 
-    private final UserSessionLookupService lookup;
+    private final UserSessionLookupService  lookup;
+    private final UserSessionReadRepository readRepo;
 
-    public IdentityUtilImpl(UserSessionLookupService lookup) {
+    public IdentityUtilImpl(UserSessionLookupService lookup,
+                            UserSessionReadRepository readRepo) {
         this.lookup = lookup;
+        this.readRepo = readRepo;
     }
 
     @Override
@@ -40,5 +45,13 @@ public class IdentityUtilImpl implements IdentityUtil {
                 p.active(),
                 p.firebaseToken()
         ));
+    }
+
+    @Override
+    @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
+    public Optional<String> findLocationProfile(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return Optional.empty();
+        return readRepo.findLocationProfileById(sessionId)
+                .filter(p -> p != null && !p.isBlank());
     }
 }

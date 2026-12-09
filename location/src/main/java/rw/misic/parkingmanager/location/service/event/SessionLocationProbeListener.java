@@ -68,13 +68,21 @@ public class SessionLocationProbeListener implements DomainEventHandler<SessionL
         Date cutoff = new Date(System.currentTimeMillis()
                 - Duration.ofMinutes(Math.max(0, cfg.getStaleMinutes())).toMillis());
 
-        int probed = 0, skipped = 0, noToken = 0;
+        int probed = 0, skipped = 0, noToken = 0, saver = 0;
         for (SessionProbeTarget t : batch.targets()) {
             if (t.deviceSerialNumber() == null || t.deviceSerialNumber().isBlank()) {
                 skipped++;
                 continue;
             }
-            if (!isStale(t, cutoff)) {
+            // Fetch the most recent row once — reused for both staleness and powerMode checks.
+            Optional<UserLocation> latest = readRepo
+                    .findFirstByDeviceSerialNumberOrderByCreatedDateDesc(t.deviceSerialNumber());
+            if (isInSaverMode(latest)) {
+                // Honor OS battery saver — don't nudge a device that's trying to sleep.
+                saver++;
+                continue;
+            }
+            if (!isStale(t, latest, cutoff)) {
                 skipped++;
                 continue;
             }
@@ -85,21 +93,27 @@ public class SessionLocationProbeListener implements DomainEventHandler<SessionL
             fireProbe(t);
             probed++;
         }
-        log.info("location probe batch page={}/{}: probed={}, fresh={}, no-token={}",
-                batch.pageIndex(), batch.totalPages(), probed, skipped, noToken);
+        log.info("location probe batch page={}/{}: probed={}, fresh={}, no-token={}, saver={}",
+                batch.pageIndex(), batch.totalPages(), probed, skipped, noToken, saver);
     }
 
     /** True if the device's most-recent fix is older than the cutoff, or no fix exists. */
-    private boolean isStale(SessionProbeTarget t, Date cutoff) {
-        // Prefer the session's tracked timestamp (updated by the lowest-priority identity
-        // listener). Falls back to querying user_locations when the session hasn't been
-        // stamped yet (fresh session, or stamp got lost).
+    private static boolean isStale(SessionProbeTarget t, Optional<UserLocation> latest, Date cutoff) {
+        // Prefer the session's tracked timestamp (updated by the lowest-priority identity listener).
         if (t.lastKnownLocationUpdate() != null) {
             return t.lastKnownLocationUpdate().before(cutoff);
         }
-        Optional<UserLocation> latest = readRepo
-                .findFirstByDeviceSerialNumberOrderByCreatedDateDesc(t.deviceSerialNumber());
         return latest.map(u -> u.getCreatedDate().before(cutoff)).orElse(true);
+    }
+
+    /** True when the most recent fix's device.powerMode is SAVER. */
+    private static boolean isInSaverMode(Optional<UserLocation> latest) {
+        return latest.map(u -> {
+            if (u.getDevice() == null) return false;
+            var mode = u.getDevice().get("powerMode");
+            if (mode == null || mode.isNull()) return false;
+            return "SAVER".equalsIgnoreCase(mode.asText());
+        }).orElse(false);
     }
 
     private void fireProbe(SessionProbeTarget t) {

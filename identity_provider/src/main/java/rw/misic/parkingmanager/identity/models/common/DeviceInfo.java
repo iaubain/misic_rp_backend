@@ -37,6 +37,22 @@ public record DeviceInfo(
         @Schema(description = "Client's own view of whether the session is still alive.",
                 allowableValues = {"ACTIVE", "EXPIRED"},
                 example = "ACTIVE")
-        String sessionStatus
+        String sessionStatus,
+
+        @Schema(description = "OS-level power mode. SAVER = device is in battery-saver; server "
+                + "suppresses the LOCATION_PROBE for that session's next cycle.",
+                allowableValues = {"NORMAL", "SAVER"},
+                example = "NORMAL")
+        String powerMode,
+
+        @Schema(description = "Current battery level as a 0..100 percentage. Useful for the "
+                + "\"device about to die\" operational signal; server stores as-is, no enforcement.",
+                example = "68", minimum = "0", maximum = "100")
+        Integer batteryLevel,
+
+        @Schema(description = "Current network class. Free-form; suggested values: WIFI, "
+                + "CELLULAR, CELLULAR_4G, CELLULAR_3G, CELLULAR_2G, ETHERNET, OFFLINE, UNKNOWN.",
+                example = "CELLULAR_4G")
+        String networkStatus
 ) {
 }

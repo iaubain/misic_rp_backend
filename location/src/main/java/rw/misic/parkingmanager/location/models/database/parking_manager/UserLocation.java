@@ -57,4 +57,12 @@ public class UserLocation extends BaseEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "location")
     private JsonNode location;
+
+    /**
+     * Mobile's own capture timestamp — distinct from {@code createdDate} (persist time).
+     * Carried through batch uploads where the client buffers fixes offline and flushes later.
+     * Nullable; when absent consumers should fall back to {@code createdDate}.
+     */
+    @Column(name = "captured_at")
+    private java.util.Date capturedAt;
 }

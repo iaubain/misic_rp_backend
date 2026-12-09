@@ -1039,12 +1039,21 @@ delivering stale ones.
 **Mobile reaction**:
 
 1. Receive `LOCATION_PROBE` (no visible notification — handle in the data callback).
-2. Request a one-shot fine location fix. Android: `FusedLocationProviderClient.getCurrentLocation(PRIORITY_HIGH_ACCURACY, …)`.
-3. Call `POST /api/v1/location` with the fix. Set `device.appStatus` to whatever matches
-   now (foreground / background), and `device.sessionStatus = "ACTIVE"` since the probe
-   proves the session is still valid.
+2. Request a one-shot location fix. Android: `FusedLocationProviderClient.getCurrentLocation(PRIORITY_BALANCED_POWER_ACCURACY, …)`.
+   `BALANCED` gives ~50-100m accuracy — sufficient for the "device is alive and
+   reporting" question the probe is asking. Use `HIGH_ACCURACY` only when you
+   genuinely need sub-10m precision (cost: ~5× more battery per fix).
+3. Call `POST /api/v1/location` with the fix. Set `device.appStatus` to whatever
+   matches now (foreground / background), `device.sessionStatus = "ACTIVE"` since
+   the probe proves the session is valid, and `device.powerMode`/`batteryLevel`/
+   `networkStatus` from current state.
 4. Done — the server stamps `location_update_timestamp` on your session, which keeps
    you out of the next probe cycle for another `LOCATION_PROBE_STALE_MINUTES`.
+
+**Power-save interaction**: if your last fix carried `device.powerMode: "SAVER"`
+the server will skip probing you this cycle. You will NOT receive the FCM while
+in SAVER mode. When the device exits SAVER, send one voluntary fix with
+`powerMode: "NORMAL"` so the server can resume probing.
 
 **What if the user denied location permission?** — ignore the probe silently. The backend
 will keep sending them (every 2h by default); if operator tooling cares, it'll see
@@ -1215,6 +1224,15 @@ uses it as the upstream correlation id.
   (configurable). Mobile reacts by sending one fresh `/location` POST.
   Data-only push — no visible notification. Required handling in the
   FCM message router.
+- **Location battery pass**: default cadence raised from 30-60s to
+  **2.5 min** with distance gating. New `POST /api/v1/location/batch`
+  for offline-buffer flush (up to 50 fixes per call). Every response
+  carries a `cadence` block the mobile uses to schedule its next post —
+  three profiles (`SHIFT_BACKGROUND` default, `DISPATCH_ACTIVE` for
+  live-map, `SUSPENDED` to silence a device). `DeviceInfo` gains
+  `powerMode` / `batteryLevel` / `networkStatus`; `location.capturedAt`
+  separates mobile's capture time from server persist time. Probe skips
+  devices in `powerMode:"SAVER"`. See §10 for the full spec.
 - **Dashboard supports `from` / `to` date range** (§3.5) and emits window
   bounds in Kigali local offset (`+02:00`) rather than UTC.
 - **Plate patterns catalog has 6 countries now** (RW, BI, UG, TZ, SS, OTHER)
@@ -1226,11 +1244,11 @@ uses it as the upstream correlation id.
 
 ## 10. Location updates
 
-Lightweight GPS fix capture for on-shift conductors. The server stores the five most
-recent fixes per device live and sweeps the rest into an archive table every 30
-minutes, so "where are my conductors right now" stays an indexed, single-table query.
+GPS fix capture for on-shift conductors — tuned for battery. The server stores the five
+most recent fixes per device live, sweeps older rows every 30 min, and echoes a
+**cadence directive** on every response so the mobile knows when to post next.
 
-### 10.1 `POST /api/v1/location` 🔒
+### 10.1 `POST /api/v1/location` 🔒 — single fix
 
 Record one fix for the current session + device.
 
@@ -1250,13 +1268,17 @@ Content-Type:  application/json
     "appVersion":    "Horizon 0.29",
     "deviceOs":      "Android 16",
     "appStatus":     "ACTIVE",
-    "sessionStatus": "ACTIVE"
+    "sessionStatus": "ACTIVE",
+    "powerMode":     "NORMAL",
+    "batteryLevel":  68,
+    "networkStatus": "CELLULAR_4G"
   },
   "location": {
-    "longitude": 30.1086,
+    "longitude":  30.1086,
     "latitude":  -1.9538,
     "speed":     42,
-    "other":     { "accuracy": 8, "bearing": 275 }
+    "capturedAt": "2026-12-09T10:45:12.034Z",
+    "other":     { "accuracy": 8, "bearing": 275, "provider": "fused" }
   }
 }
 ```
@@ -1266,14 +1288,19 @@ Content-Type:  application/json
 | `device.id` | ✓ | stable per install (same as auth) |
 | `device.appVersion` | — | free-text version label |
 | `device.deviceOs` | — | OS + version string |
-| `device.appStatus` | — | `ACTIVE` / `PAUSED` / `DESTROYED` / `CRASHED` — Android lifecycle hint. Lets us tell a backgrounded app from a dead one. |
+| `device.appStatus` | — | `ACTIVE` / `PAUSED` / `DESTROYED` / `CRASHED`. Android lifecycle hint — distinguishes backgrounded from dead. |
 | `device.sessionStatus` | — | `ACTIVE` / `EXPIRED` — client's own view of session liveness |
+| `device.powerMode` | — | `NORMAL` / `SAVER`. When `SAVER`, the server **skips the next LOCATION_PROBE** for this session. |
+| `device.batteryLevel` | — | integer 0..100. Not enforced; stored as-is. Useful "device about to die" signal for ops. |
+| `device.networkStatus` | — | free-form, suggested: `WIFI`, `CELLULAR_4G`, `CELLULAR_3G`, `CELLULAR_2G`, `ETHERNET`, `OFFLINE`, `UNKNOWN`. |
 | `location.longitude` | ✓ | decimal degrees |
-| `location.latitude`  | ✓ | decimal degrees |
-| `location.speed` | — | integer (km/h or whatever unit the mobile picks; stored as-is) |
-| `location.other` | — | free-form map — add `accuracy`, `bearing`, `altitude`, `provider`, anything useful. No schema enforced. |
+| `location.latitude` | ✓ | decimal degrees |
+| `location.speed` | — | integer (unit of mobile's choice; stored as-is) |
+| `location.capturedAt` | — | ISO-8601 — the mobile's own fix timestamp. Distinct from the server's `createdDate` (persist time). Matters when batch-uploading buffered fixes. |
+| `location.other` | — | free-form map: `accuracy`, `bearing`, `altitude`, `provider`, `satellitesInView`, `timeToFirstFixMs`, anything else useful. No schema enforced. |
 
-The server derives `deviceSerialNumber` from `X-Device-Id` and `sessionId` from the bearer, so **don't put them in the body** — the shape above is what the server expects.
+The server derives `deviceSerialNumber` from `X-Device-Id` and `sessionId` from the
+bearer — **don't put them in the body**.
 
 **Response — 200**
 
@@ -1281,18 +1308,84 @@ The server derives `deviceSerialNumber` from `X-Device-Id` and `sessionId` from 
 {
   "success": true,
   "data": {
-    "id":                  "<uuid>",
-    "deviceSerialNumber":  "82e1fb0b367a2671",
-    "sessionId":           "<session uuid>",
-    "device":              { ... echoes the device block you submitted ... },
-    "location":            { ... echoes the location block ... },
-    "createdDate":         "2026-12-09 10:45:12",
-    "updatedDate":         "2026-12-09 10:45:12"
+    "created": 1,
+    "latest": {
+      "id":                  "<uuid>",
+      "deviceSerialNumber":  "82e1fb0b367a2671",
+      "sessionId":           "<session uuid>",
+      "device":              { ... echoes the device block you submitted ... },
+      "location":            { ... echoes the location block ... },
+      "capturedAt":          "2026-12-09T10:45:12.034Z",
+      "createdDate":         "2026-12-09 10:45:13",
+      "updatedDate":         "2026-12-09 10:45:13"
+    },
+    "cadence": {
+      "profile":            "SHIFT_BACKGROUND",
+      "nextFixAt":          "2026-12-09T10:47:43+02:00",
+      "minMoveMeters":      20,
+      "maxSilenceMinutes":  5
+    }
   }
 }
 ```
 
-### 10.2 `POST /api/v1/location/filter` 🔒 — **role-gated**
+**`cadence` — the mobile MUST read this on every response and reconfigure accordingly.**
+See §10.4 for profile semantics and §10.5 for mobile suppression rules.
+
+### 10.2 `POST /api/v1/location/batch` 🔒 — bulk fixes (offline-buffer flush)
+
+Up to **50** fixes in one call (configurable via `LOCATION_BATCH_MAX_FIXES`). The
+mobile buffers fixes locally during offline / battery-saver windows and flushes in
+one radio wake — one TCP+TLS handshake for 50 fixes instead of 50.
+
+**Request**
+
+```json
+{
+  "device": {
+    "id":            "82e1fb0b367a2671",
+    "appVersion":    "Horizon 0.29",
+    "deviceOs":      "Android 16",
+    "appStatus":     "ACTIVE",
+    "sessionStatus": "ACTIVE",
+    "powerMode":     "NORMAL",
+    "batteryLevel":  42,
+    "networkStatus": "CELLULAR_4G"
+  },
+  "fixes": [
+    { "longitude": 30.1086, "latitude": -1.9538, "speed": 42,
+      "capturedAt": "2026-12-09T10:45:12.034Z",
+      "other": { "accuracy": 8, "provider": "fused" } },
+    { "longitude": 30.1088, "latitude": -1.9540, "speed": 40,
+      "capturedAt": "2026-12-09T10:46:12.102Z",
+      "other": { "accuracy": 7, "provider": "fused" } }
+  ]
+}
+```
+
+Rules:
+- `fixes` **1..50** inclusive. Over: 400 `LOCATION_BATCH_TOO_LARGE`.
+- `device` is the snapshot at **flush time** (not per fix). The mobile's power
+  mode / battery level should be from when the flush happens.
+- Each fix MAY carry its own `capturedAt`. When absent, the server treats the
+  persist time as the capture time.
+- `location.other` is still free-form per fix.
+
+**Response — 200** — same envelope as §10.1, with `created` = count of fixes
+persisted and `latest` = the newest row from the batch.
+
+```json
+{
+  "success": true,
+  "data": {
+    "created": 2,
+    "latest":  { ... newest persisted row ... },
+    "cadence": { ... same shape as §10.1 ... }
+  }
+}
+```
+
+### 10.3 `POST /api/v1/location/filter` 🔒 — **role-gated**
 
 Standard [FilterRequest](#6-filter-shape-every-filter-endpoint) body. **403 `LOCATION_FILTER_FORBIDDEN`** for any caller whose `role.id` is in the server's deny-list (default `[4]` — conductors cannot query locations). Operations / supervisors / admins pass through.
 
@@ -1307,33 +1400,82 @@ Standard [FilterRequest](#6-filter-shape-every-filter-endpoint) body. **403 `LOC
 }
 ```
 
-Useful filter fields: `deviceSerialNumber`, `sessionId`, `createdDate`, `createdBy`.
+Useful filter fields: `deviceSerialNumber`, `sessionId`, `createdDate`, `capturedAt`, `createdBy`.
 
-### 10.3 Mobile cadence guidance
+### 10.4 Cadence profiles
 
-- **1 fix every 30–60s while the app is in foreground + user is signed in.** More frequent isn't useful at a conductor's walking/driving speed and would push the archive cron harder.
-- **One fix per significant move while backgrounded** (Android/iOS significant-location-change API). Set `appStatus: "PAUSED"`.
-- **On app resume** send one fix with `appStatus: "ACTIVE"` + current GPS so dispatchers see fresh data.
-- **On logout / session kill** send one final fix with `sessionStatus: "EXPIRED"` if you can. Nice-to-have, not required.
-- **Buffer offline**: if the device has no network, keep fixes in a local queue and flush on reconnect (same `POST` endpoint, one per fix). The server's archive window of 5-per-device means you can't flood — only the five most recent survive the next sweep.
+The server picks one of three profiles per session and echoes the full cadence
+block on every response. Mobile converges within one cadence window — no out-of-band
+push needed for tuning.
 
-### 10.4 Server-initiated probe
+| Profile | When set | Cadence | Distance gating | Mobile should post |
+|---|---|---|---|---|
+| **SHIFT_BACKGROUND** (default) | 90% case; most shifts | 2.5 min (`LOCATION_CADENCE_SHIFT_BACKGROUND_SECONDS=150`) | `minMoveMeters=20`, `maxSilenceMinutes=5` | At least once per 5 min; suppress if moved <20m since last post |
+| **DISPATCH_ACTIVE** | Ops opened live-map view for this conductor | 60s | No gating (`minMoveMeters=0`), `maxSilenceMinutes=2` | Every 60s regardless of movement |
+| **SUSPENDED** | Ops silenced this device (e.g. end-of-shift, test device) | `nextFixAt: null` | — | **Stop posting**. Server's probe cycle can still wake you via FCM `LOCATION_PROBE` if it needs you back. |
 
-If the mobile goes quiet (background with the activity-recognition path dormant, battery
-saver, dodgy network), the server pings it on a cron. See **§7.5 `LOCATION_PROBE`** —
-it's a silent FCM data-only push. The mobile replies by `POST`-ing a fresh fix to §10.1.
+Mobile MUST:
+1. Read `cadence.profile` + `cadence.nextFixAt` on every response.
+2. Schedule next post at `nextFixAt`. If the clock drift is meaningful, prefer
+   the local "time since response + (cadence seconds)" — the server computed
+   `nextFixAt` from its own now.
+3. Treat `profile: "SUSPENDED"` as "stop my periodic timer". Keep listening for
+   `LOCATION_PROBE` FCM. The next profile change arrives on the next response —
+   which won't happen until you post again — so SUSPENDED is sticky until the
+   server pokes you via FCM.
 
-Behavior at a glance:
-- Server checks every **2h** (`IDENTITY_AUTH_LOCATION_PROBE_CRON`, configurable).
-- For each active session, if the last recorded fix is older than **60 min**
-  (`LOCATION_PROBE_STALE_MINUTES`) or missing, it sends `LOCATION_PROBE`.
-- Devices that have just posted a fix are skipped (server stamps
-  `user_sessions.location_update_timestamp` on every successful `/location` POST).
+Operator-side control (for Phase 1): direct SQL —
+```sql
+UPDATE user_sessions SET location_profile = 'DISPATCH_ACTIVE'
+WHERE id = '<sessionId>';
+```
+A proper admin endpoint ships later.
 
-### 10.5 Archive behaviour (what the mobile should know)
+### 10.5 Mobile cadence guidance (the actual recommendation)
+
+Honour the server's `cadence` block as the source of truth. The following is what
+the client SHOULD do on top of that:
+
+- **Default cadence is ~2.5 min** (see profile table). Don't hammer every 30s —
+  that's the single biggest battery sink.
+- **Distance gating**: the mobile MAY suppress a scheduled fix if the device has
+  moved less than `cadence.minMoveMeters` from the last posted fix, **up to a
+  hard ceiling of `cadence.maxSilenceMinutes`**. At or past the ceiling, post
+  regardless — otherwise the probe fires.
+- **Accuracy profile**: use `PRIORITY_BALANCED_POWER_ACCURACY` for the periodic
+  loop. `PRIORITY_HIGH_ACCURACY` (satellite GPS) is 5× costlier and overkill
+  for the intended precision (~100-200m is sufficient for lane / shift tracking).
+- **On app resume** send one fix with `appStatus:"ACTIVE"` + fresh GPS. Resets
+  the mobile's local "last posted" state and gives dispatchers live data.
+- **On going background** send one fix with `appStatus:"PAUSED"` so the probe
+  cycle sees you're intentionally quiet.
+- **On logout / session kill** send one best-effort fix with
+  `sessionStatus:"EXPIRED"`. Nice-to-have, not required.
+- **On uncaught crash → next launch** send one fix with `appStatus:"CRASHED"`
+  using the last cached coords + the `capturedAt` of the crash. Keeps the gap
+  from looking like a stale device.
+- **Buffer offline**: FIFO queue capped at ~50 fixes; flush via `/batch` on
+  reconnect.
+
+### 10.6 Server-initiated probe
+
+If the mobile goes completely quiet (crashed app, dropped connectivity, user
+force-stopped), the server pings via FCM on a cron. See **§7.5 `LOCATION_PROBE`**.
+
+Behaviour at a glance:
+- Fires every **2h** (`IDENTITY_AUTH_LOCATION_PROBE_CRON`, configurable) over all active sessions in pages.
+- For each session, if the last recorded fix is older than **60 min** (`LOCATION_PROBE_STALE_MINUTES`) or missing → sends FCM.
+- Devices whose last fix carried `device.powerMode: "SAVER"` are **skipped** —
+  OS battery saver is honoured.
+- Devices with no `firebaseToken` on record are skipped (can't reach them).
+- Mobile reacts by posting **one** fresh fix to §10.1 (or §10.2 if it was
+  offline-buffering).
+
+### 10.7 Archive behaviour
 
 - The server keeps the **5 most recent fixes per device** in the live `user_locations` table. Everything else moves to `user_locations_arch` (not exposed on the API today).
-- The sweep runs every 30 minutes by default. If the dispatch UI queries live fixes and you want them to always see the last 5, that's guaranteed. If the UI wants history beyond that, a future endpoint will read from the archive.
+- The sweep runs every 30 min by default. A batch of 10 fixes will land all 10 live first; the next sweep then keeps the latest 5 and archives the other 5.
+- No current endpoint reads the archive — operator review for a whole shift is a Phase-2 add.
 
 ---
 

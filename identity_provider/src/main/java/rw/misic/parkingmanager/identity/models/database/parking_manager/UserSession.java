@@ -111,4 +111,14 @@ public class UserSession extends BaseEntity {
      */
     @Column(name = "location_update_timestamp")
     private Date locationUpdateTimestamp;
+
+    /**
+     * Per-session location cadence profile. Null → server treats as the configured
+     * default ({@code SHIFT_BACKGROUND}). Accepted values today:
+     *   SHIFT_BACKGROUND (2-3 min, distance-gated), DISPATCH_ACTIVE (60s, no gating),
+     *   SUSPENDED (mobile stops posting; the probe cycle wakes it via FCM).
+     * Ops flips it with a direct UPDATE for now; admin endpoint TBD.
+     */
+    @Column(name = "location_profile", length = 32)
+    private String locationProfile;
 }

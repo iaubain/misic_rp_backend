@@ -17,4 +17,10 @@ public interface IdentityUtil {
                 .map(SessionLite::firebaseToken)
                 .filter(t -> t != null && !t.isBlank());
     }
+
+    /**
+     * Per-session location cadence profile (free-form string; the location module
+     * interprets it). Null / empty → caller should fall back to its configured default.
+     */
+    Optional<String> findLocationProfile(String sessionId);
 }

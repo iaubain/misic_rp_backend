@@ -65,4 +65,16 @@ public interface UserSessionReadRepository
                and s.active = true
             """)
     long countActive();
+
+    /**
+     * Fetch just the {@code locationProfile} column for a given session. Uncached on
+     * purpose — operators flip this via direct SQL, so caching would mean the mobile
+     * doesn't pick up a profile change until the next session-cache eviction.
+     */
+    @Query("""
+            select s.locationProfile from UserSession s
+             where s.id = :sessionId
+               and s.deletedAt is null
+            """)
+    java.util.Optional<String> findLocationProfileById(@Param("sessionId") String sessionId);
 }
