@@ -9,6 +9,11 @@ target/
 !*.env.example
 *.log
 
+### Docker image artifacts ###
+ops/images/
+*.tar
+*.tar.gz
+
 ### STS ###
 .apt_generated
 .classpath

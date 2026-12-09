@@ -18,9 +18,11 @@ import rw.misic.parkingmanager.payment.models.common.InitiatePaymentRequest;
 import rw.misic.parkingmanager.payment.models.common.PaymentStatus;
 import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentMethod;
 import rw.misic.parkingmanager.payment.models.database.parking_manager.PaymentTransaction;
+import rw.misic.parkingmanager.payment.models.database.parking_manager.PendingTransactionRecon;
 import rw.misic.parkingmanager.payment.repository.read.parking_manager.PaymentMethodReadRepository;
 import rw.misic.parkingmanager.payment.repository.read.parking_manager.PaymentTransactionReadRepository;
 import rw.misic.parkingmanager.payment.repository.write.parking_manager.PaymentTransactionWriteRepository;
+import rw.misic.parkingmanager.payment.repository.write.parking_manager.PendingTransactionReconWriteRepository;
 import rw.misic.parkingmanager.payment.service.resolver.ContextResolver;
 import rw.misic.parkingmanager.payment.service.resolver.FormConfigValidator;
 import rw.misic.parkingmanager.utilities.UtilIdGenerator;
@@ -57,6 +59,7 @@ public class PaymentInitiator {
     private final PaymentMethodReadRepository methodRepo;
     private final PaymentTransactionReadRepository txnReadRepo;
     private final PaymentTransactionWriteRepository txnRepo;
+    private final PendingTransactionReconWriteRepository reconRepo;
     private final FormConfigValidator validator;
     private final ContextResolver resolver;
     private final IdentityUtil identity;
@@ -68,6 +71,7 @@ public class PaymentInitiator {
     public PaymentInitiator(PaymentMethodReadRepository methodRepo,
                             PaymentTransactionReadRepository txnReadRepo,
                             PaymentTransactionWriteRepository txnRepo,
+                            PendingTransactionReconWriteRepository reconRepo,
                             FormConfigValidator validator,
                             ContextResolver resolver,
                             IdentityUtil identity,
@@ -78,6 +82,7 @@ public class PaymentInitiator {
         this.methodRepo = methodRepo;
         this.txnReadRepo = txnReadRepo;
         this.txnRepo = txnRepo;
+        this.reconRepo = reconRepo;
         this.validator = validator;
         this.resolver = resolver;
         this.identity = identity;
@@ -152,10 +157,27 @@ public class PaymentInitiator {
         txn.setCurrency(stringOrNull(context.get("currency")));
         txn.setDestinationRef(destinationRef);
         txn.setUserId(session.userId());
+        // The audit column `created_by` is what the recon matcher joins on (see
+        // PendingTransactionRecon flow), so keep it in lock-step with user_id instead of
+        // relying on a JPA auditor that may not be wired for this write path.
+        txn.setCreatedBy(session.userId());
         txn.setStatus(PaymentStatus.PENDING);
         txn.setRequestedAt(new Date());
         txn.setRequestContext(UtilSerializer.toJsonNode(context));
         PaymentTransaction saved = txnRepo.save(txn);
+
+        // Bulk-recon enrolment — fire-and-forget hint to the recon scheduler. Only MoMo
+        // (MTN/Airtel) today; CASH/CARD/BANK don't go through the upstream recon feed. The row
+        // persists independently of whether the async dispatch below succeeds, so a crashed
+        // upstream call still leaves us a reconciliation trail.
+        if (props.getRecon().isEnabled() && method.getKind() == rw.misic.parkingmanager.payment.models.common.PaymentKind.MOMO) {
+            PendingTransactionRecon recon = new PendingTransactionRecon();
+            recon.setUserId(session.userId());
+            recon.setReconCreatedAt(saved.getCreatedDate() != null ? saved.getCreatedDate() : new Date());
+            recon.setNextRecon(new Date(System.currentTimeMillis() + props.getRecon().getInitialReconDelayMs()));
+            recon.setCreatedBy(session.userId());
+            reconRepo.save(recon);
+        }
 
         // CASH (and any internal-only methods) have no integration template — mark done + bail.
         if (method.getIntegrationTemplate() == null || method.getIntegrationTemplate().isBlank()) {

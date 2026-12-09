@@ -35,6 +35,39 @@ public interface PaymentTransactionReadRepository
                                                    @Param("now") Date now,
                                                    Pageable pageable);
 
+    /**
+     * Recon matcher — given one item from the upstream recon feed, find the local payment row that
+     * most plausibly initiated it. Predicates are what the ops team agreed catches a MoMo item
+     * uniquely in practice:
+     * <ol>
+     *   <li>{@code created_by = userId} — the conductor who initiated the payment</li>
+     *   <li>{@code amount} matches to the cent</li>
+     *   <li>{@code destination_ref = numberPlate} — the plate we targeted</li>
+     *   <li>{@code created_date} inside a short bracket around the recon item's creation —
+     *       bracket widths come from {@code payment.recon.match-{start,end}-offset-ms}</li>
+     *   <li>{@code request_context.paymentSPAccountId = paidBy} — the actual MSISDN that paid,
+     *       as returned by the gateway</li>
+     * </ol>
+     * JSON access is native (JSON_UNQUOTE + JSON_EXTRACT) because JPQL can't reach into JSON cols.
+     */
+    @Query(value = """
+            SELECT * FROM payment_transactions
+             WHERE deleted_at IS NULL
+               AND created_by = :userId
+               AND amount = :amount
+               AND destination_ref = :numberPlate
+               AND created_date BETWEEN :windowStart AND :windowEnd
+               AND JSON_UNQUOTE(JSON_EXTRACT(request_context, '$.paymentSPAccountId')) = :paidBy
+             ORDER BY created_date ASC
+             LIMIT 1
+            """, nativeQuery = true)
+    Optional<PaymentTransaction> findReconMatch(@Param("userId") String userId,
+                                                @Param("amount") BigDecimal amount,
+                                                @Param("numberPlate") String numberPlate,
+                                                @Param("paidBy") String paidBy,
+                                                @Param("windowStart") Date windowStart,
+                                                @Param("windowEnd") Date windowEnd);
+
     /* ---------- dashboard aggregates ---------- */
 
     /** Count of non-deleted rows in the window; optionally scoped to a userId (null = system-wide). */
