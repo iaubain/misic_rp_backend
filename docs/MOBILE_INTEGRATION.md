@@ -87,6 +87,8 @@ wire (never returned). To rotate later use §1.6.
 | `pin` | 4 digits |
 | `device.id` | **stable per install**; the server pins every session + token to it. This same value goes on `X-Device-Id` on every protected call afterwards. |
 | `device.firebaseToken` | current FCM registration token; rotate later via §1.6 |
+| `device.appStatus` | optional. `ACTIVE` / `PAUSED` / `DESTROYED` / `CRASHED`. Only meaningful on `POST /api/v1/location` (§10); auth ignores it. |
+| `device.sessionStatus` | optional. `ACTIVE` / `EXPIRED`. Same story — location-only. |
 
 **Success — 200**
 
@@ -1153,9 +1155,15 @@ uses it as the upstream correlation id.
   or submitted empty.
 - **Form fields can carry `prefix` / `postfix`** for server-side normalisation
   (§5). MoMo `paymentSPAccountId` now has `prefix:"250"` — mobile submits the
-  phone as the user typed it (`0785534672`, `785534672`, or `250785534672`)
+  phone as the user typed it (`0785534672`, `785534972`, or `250785534672`)
   and the server rewrites to the canonical `250785534672` before the upstream
   call. Don't pre-format client-side.
+- **Location updates (§10)** — new `POST /api/v1/location` to record a GPS
+  fix per device + session; new `POST /api/v1/location/filter` (role-gated,
+  conductors denied by default). The `DeviceInfo` block gains optional
+  `appStatus` and `sessionStatus` — used by the location flow, ignored by
+  auth. Server keeps the 5 most recent fixes per device live; older rows
+  are archived every 30 min.
 - **Dashboard supports `from` / `to` date range** (§3.5) and emits window
   bounds in Kigali local offset (`+02:00`) rather than UTC.
 - **Plate patterns catalog has 6 countries now** (RW, BI, UG, TZ, SS, OTHER)
@@ -1165,7 +1173,107 @@ uses it as the upstream correlation id.
 
 ---
 
-## 10. Dev / staging info
+## 10. Location updates
+
+Lightweight GPS fix capture for on-shift conductors. The server stores the five most
+recent fixes per device live and sweeps the rest into an archive table every 30
+minutes, so "where are my conductors right now" stays an indexed, single-table query.
+
+### 10.1 `POST /api/v1/location` 🔒
+
+Record one fix for the current session + device.
+
+**Headers**
+```
+Authorization: Bearer <access-token>
+X-Device-Id:   <same device.id you used at authenticate>
+Content-Type:  application/json
+```
+
+**Request**
+
+```json
+{
+  "device": {
+    "id":            "82e1fb0b367a2671",
+    "appVersion":    "Horizon 0.29",
+    "deviceOs":      "Android 16",
+    "appStatus":     "ACTIVE",
+    "sessionStatus": "ACTIVE"
+  },
+  "location": {
+    "longitude": 30.1086,
+    "latitude":  -1.9538,
+    "speed":     42,
+    "other":     { "accuracy": 8, "bearing": 275 }
+  }
+}
+```
+
+| field | required | notes |
+|---|:---:|---|
+| `device.id` | ✓ | stable per install (same as auth) |
+| `device.appVersion` | — | free-text version label |
+| `device.deviceOs` | — | OS + version string |
+| `device.appStatus` | — | `ACTIVE` / `PAUSED` / `DESTROYED` / `CRASHED` — Android lifecycle hint. Lets us tell a backgrounded app from a dead one. |
+| `device.sessionStatus` | — | `ACTIVE` / `EXPIRED` — client's own view of session liveness |
+| `location.longitude` | ✓ | decimal degrees |
+| `location.latitude`  | ✓ | decimal degrees |
+| `location.speed` | — | integer (km/h or whatever unit the mobile picks; stored as-is) |
+| `location.other` | — | free-form map — add `accuracy`, `bearing`, `altitude`, `provider`, anything useful. No schema enforced. |
+
+The server derives `deviceSerialNumber` from `X-Device-Id` and `sessionId` from the bearer, so **don't put them in the body** — the shape above is what the server expects.
+
+**Response — 200**
+
+```json
+{
+  "success": true,
+  "data": {
+    "id":                  "<uuid>",
+    "deviceSerialNumber":  "82e1fb0b367a2671",
+    "sessionId":           "<session uuid>",
+    "device":              { ... echoes the device block you submitted ... },
+    "location":            { ... echoes the location block ... },
+    "createdDate":         "2026-12-09 10:45:12",
+    "updatedDate":         "2026-12-09 10:45:12"
+  }
+}
+```
+
+### 10.2 `POST /api/v1/location/filter` 🔒 — **role-gated**
+
+Standard [FilterRequest](#6-filter-shape-every-filter-endpoint) body. **403 `LOCATION_FILTER_FORBIDDEN`** for any caller whose `role.id` is in the server's deny-list (default `[4]` — conductors cannot query locations). Operations / supervisors / admins pass through.
+
+```json
+{
+  "filters": [
+    { "field": "deviceSerialNumber", "operator": "EQ", "value": "82e1fb0b367a2671" }
+  ],
+  "sort":  [{ "field": "createdDate", "direction": "DESC" }],
+  "page":  0,
+  "size":  20
+}
+```
+
+Useful filter fields: `deviceSerialNumber`, `sessionId`, `createdDate`, `createdBy`.
+
+### 10.3 Mobile cadence guidance
+
+- **1 fix every 30–60s while the app is in foreground + user is signed in.** More frequent isn't useful at a conductor's walking/driving speed and would push the archive cron harder.
+- **One fix per significant move while backgrounded** (Android/iOS significant-location-change API). Set `appStatus: "PAUSED"`.
+- **On app resume** send one fix with `appStatus: "ACTIVE"` + current GPS so dispatchers see fresh data.
+- **On logout / session kill** send one final fix with `sessionStatus: "EXPIRED"` if you can. Nice-to-have, not required.
+- **Buffer offline**: if the device has no network, keep fixes in a local queue and flush on reconnect (same `POST` endpoint, one per fix). The server's archive window of 5-per-device means you can't flood — only the five most recent survive the next sweep.
+
+### 10.4 Archive behaviour (what the mobile should know)
+
+- The server keeps the **5 most recent fixes per device** in the live `user_locations` table. Everything else moves to `user_locations_arch` (not exposed on the API today).
+- The sweep runs every 30 minutes by default. If the dispatch UI queries live fixes and you want them to always see the last 5, that's guaranteed. If the UI wants history beyond that, a future endpoint will read from the archive.
+
+---
+
+## 11. Dev / staging info
 
 - Base URL (test server, through Kong): `https://api-misic.galaxygroup.biz/parkingManager`
 - Base URL (dev, direct): `http://localhost:9099/parkingManager`

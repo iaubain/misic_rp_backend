@@ -1,24 +1,27 @@
 package rw.misic.parkingmanager.location.models.common;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
-import tools.jackson.databind.JsonNode;
+import rw.misic.parkingmanager.identity.models.common.DeviceInfo;
 
 /**
- * Payload for {@code POST /api/v1/location}. {@code username} + {@code sessionId}
- * are derived server-side from the bearer; the body only carries the fix.
+ * Payload for {@code POST /api/v1/location}. {@code deviceSerialNumber} + {@code sessionId}
+ * are derived server-side (from the {@code X-Device-Id} header and the bearer token);
+ * the body only carries the device snapshot + the fix.
  *
- * @param device   free-form JSON — the mobile sends the same {@code device} block
- *                 it posted at authenticate time ({@code {id, appVersion, deviceOs, ...}}).
- *                 Nullable so a lean mobile can skip it when the device is well-known.
- * @param location free-form JSON — expected
- *                 {@code {"longitude": double, "latitude": double, "speed": int?, "other": {...}}}.
- *                 Required.
+ * @param device   runtime device snapshot — the common {@link DeviceInfo} block plus
+ *                 the optional {@code appStatus} / {@code sessionStatus} signals so the
+ *                 server can tell e.g. a backgrounded app from a crashed one.
+ * @param location the GPS fix — longitude + latitude required, speed + extras optional.
  */
 @Schema(description = "A single GPS fix for the current session.")
 public record CreateUserLocationRequest(
-        JsonNode device,
+        @Valid
+        DeviceInfo device,
+
         @NotNull(message = "location is required")
-        JsonNode location
+        @Valid
+        LocationFix location
 ) {
 }

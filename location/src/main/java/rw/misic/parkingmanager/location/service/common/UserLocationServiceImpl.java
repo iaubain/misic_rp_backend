@@ -11,6 +11,7 @@ import rw.misic.parkingmanager.location.models.common.CreateUserLocationRequest;
 import rw.misic.parkingmanager.location.models.database.parking_manager.UserLocation;
 import rw.misic.parkingmanager.location.repository.read.parking_manager.UserLocationReadRepository;
 import rw.misic.parkingmanager.location.repository.write.parking_manager.UserLocationWriteRepository;
+import rw.misic.parkingmanager.utilities.UtilSerializer;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
 import rw.misic.parkingmanager.utilities.query.PageResponse;
@@ -48,8 +49,8 @@ public class UserLocationServiceImpl implements UserLocationService {
         UserLocation row = new UserLocation();
         row.setDeviceSerialNumber(deviceSerialNumber);
         row.setSessionId(session.sessionId());
-        row.setDevice(request.device());
-        row.setLocation(request.location());
+        row.setDevice(request.device()   == null ? null : UtilSerializer.toJsonNode(request.device()));
+        row.setLocation(UtilSerializer.toJsonNode(request.location()));
         row.setCreatedBy(session.userId());
         return writeRepo.save(row);
     }
