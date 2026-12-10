@@ -1239,6 +1239,14 @@ uses it as the upstream correlation id.
   with country-flag emojis in `flagLocal` (§4.3).
 - **Tariff config carries `currency`** (default `"RWF"`) so the client can
   format amounts without a separate lookup.
+- **Marketplace / mobile version control (§12)** — new
+  `GET /application/checkUpdate` replaces the legacy upstream MarketPlace API.
+  Same request query params (`appName`, `packageName`, `countryCode`,
+  `versionCode`, optional `versionName` + `SERIAL_NUMBER`); response shape
+  unchanged — booleans still JSON strings (`"true"` / `"false"`) for
+  client-compat. `forceUpdate=true` is a modal; `isBehind=true` with
+  `forceUpdate=false` is dismissible. `downloadUrl=null` means "no catalog
+  entry for this app/country yet".
 
 ---
 
@@ -1487,3 +1495,174 @@ Behaviour at a glance:
 - OpenAPI JSON: `GET /v3/api-docs` — importable into Postman / Insomnia
 - Swagger UI: `GET /swagger-ui.html`
 - Test credentials for staging: ask ops (phone `0785534672`, pin `0000` — role 4)
+
+---
+
+## 12. Marketplace — mobile version control
+
+A thin "is there a newer build available?" surface, replacing the legacy
+upstream MarketPlace API. One endpoint for the mobile; everything else
+(release publishing, enable / disable) is an admin-only surface the mobile
+never calls.
+
+### 12.1 Why the response booleans are strings
+
+The legacy MarketPlace API returned `"true"` / `"false"` as **JSON strings**,
+and today's clients parse them that way. We kept that shape intentionally so
+rolling this new backend in doesn't break clients already in the wild. On a
+future mobile release we may flip to real JSON booleans; for now treat them
+as strings.
+
+### 12.2 `GET /application/checkUpdate`
+
+Public — no auth header required. Call on launch and whenever the app comes
+back to the foreground (see **§12.5 Cadence**).
+
+**URL**
+
+```
+GET https://api-misic.galaxygroup.biz/parkingManager/application/checkUpdate
+```
+
+**Query parameters**
+
+| name | required | type | notes |
+|---|---|---|---|
+| `appName` | yes | string | `MISIC_CONDUCTOR`, `MISIC_SUPERVISOR`, … — stable per build type. |
+| `packageName` | yes | string | Android package id, e.g. `com.misic.conductor`. |
+| `countryCode` | yes | string(2-8) | `rw`, `ke`, … lowercase. |
+| `versionCode` | yes | int | The integer `versionCode` baked into the APK. |
+| `versionName` | no | string | Human-readable, e.g. `"1.35.0"`. Logged for analytics; not used for the compare. |
+| `SERIAL_NUMBER` | no | string | Device hardware serial (same you already send on `/location`). Logged for rollout analytics; the resolver doesn't use it today. |
+
+**Example**
+
+```
+GET /application/checkUpdate
+    ?appName=MISIC_CONDUCTOR
+    &packageName=com.misic.conductor
+    &countryCode=rw
+    &versionCode=29
+    &versionName=1.29.0
+    &SERIAL_NUMBER=82e1fb0b367a2671
+```
+
+### 12.3 Response shape
+
+```json
+{
+  "isBehind":    "true",
+  "forceUpdate": "false",
+  "downloadUrl": "https://misic-downloads.galaxygroup.biz/conductor/1.35.0.apk",
+  "versionCode": 35,
+  "packageName": "com.misic.conductor",
+  "appName":     "MISIC_CONDUCTOR",
+  "countryCode": "rw"
+}
+```
+
+| field | type | semantics |
+|---|---|---|
+| `isBehind` | `"true"` / `"false"` | `true` when a newer build exists for the (appName, packageName, countryCode) tuple. `false` when the client is at or above the latest. Parse as string. |
+| `forceUpdate` | `"true"` / `"false"` | `true` when the mobile MUST upgrade before continuing. See **§12.4** for the three ways this becomes true. |
+| `downloadUrl` | string / null | Direct APK URL for the latest release. `null` when there's nothing published for this (appName, packageName, countryCode) at all. |
+| `versionCode` | int | Latest available versionCode. When nothing is published, echoes the client's `versionCode` so UI logic can short-circuit. |
+| `packageName` / `appName` / `countryCode` | string | Echoed from the request so the client can verify it hit the right catalog. |
+
+**No separate error envelope** — this endpoint never wraps its body in the
+standard `{success, message, data, …}` shape. Bad input (missing `appName`
+etc.) returns the standard error envelope with code `MARKETPLACE_PARAM_REQUIRED`.
+
+### 12.4 How the server decides `forceUpdate`
+
+Always `false` when `isBehind` is `false`. When `isBehind` is `true`, it's
+set when any of the following holds:
+
+1. **The latest release row itself is flagged `forceUpdate=true`.** Ops set
+   this on releases that contain a security fix or a breaking server-side
+   change.
+2. **`minSupportedVersionCode` floor.** A latest release can carry a hard
+   floor — any client strictly below it is force-upgraded regardless of
+   per-row flags. Lets ops set a single number to end-of-life the long tail.
+3. **An intermediate release has `forceUpdate=true`.** Any enabled release
+   in the range `(clientVersionCode, latest.versionCode]` with
+   `forceUpdate=true` forces everyone below that point.
+
+Clients should treat `forceUpdate=true` as a **modal** that doesn't let the
+user continue until they've downloaded + installed the APK pointed to by
+`downloadUrl`. `forceUpdate=false` with `isBehind=true` is a dismissible /
+"later" prompt.
+
+### 12.5 Cadence
+
+- **On launch** — always.
+- **On foreground return** — if the app was in background for longer than
+  ~15 min. Skip if you just checked.
+- **No periodic polling needed.** Backend doesn't push anything here; it's a
+  pull-only surface.
+
+Rate limiting: no hard cap at the moment, but keep it reasonable. The
+server-side `app_check_logs` table records every hit (fire-and-forget) and
+noisy clients will stand out there.
+
+### 12.6 Example scenarios
+
+**(a) Up to date.** Client is at the latest.
+
+```
+Request:  versionCode=35
+Response: {"isBehind":"false", "forceUpdate":"false",
+           "downloadUrl":"https://...1.35.0.apk", "versionCode":35, ...}
+```
+
+Client does nothing.
+
+**(b) Behind, optional upgrade.** Newer build exists, not forced.
+
+```
+Request:  versionCode=29
+Response: {"isBehind":"true", "forceUpdate":"false",
+           "downloadUrl":"https://...1.35.0.apk", "versionCode":35, ...}
+```
+
+Client shows a dismissible "Update available" banner / toast.
+
+**(c) Behind, forced upgrade.** Hard floor crossed or a critical mid release.
+
+```
+Request:  versionCode=28
+Response: {"isBehind":"true", "forceUpdate":"true",
+           "downloadUrl":"https://...1.35.0.apk", "versionCode":35, ...}
+```
+
+Client shows a modal that blocks the UI until the user downloads + installs.
+Nothing else in the app should be callable.
+
+**(d) No releases on file.** Catalog empty for this `(appName, package, country)`.
+
+```
+Request:  versionCode=29
+Response: {"isBehind":"false", "forceUpdate":"false",
+           "downloadUrl":null, "versionCode":29, ...}
+```
+
+Client does nothing. (Treat `downloadUrl == null` as "no catalog" even if
+`isBehind` is `false`.)
+
+### 12.7 Error cases
+
+| HTTP | code | cause |
+|---|---|---|
+| 400 | `MARKETPLACE_PARAM_REQUIRED` | missing `appName`, `packageName`, or `countryCode` on the request. |
+| 5xx | — | server unreachable / internal error. Treat as "no update" and move on — never block the app on a marketplace failure. |
+
+### 12.8 Admin surface (not called from mobile)
+
+Operators publish and toggle releases via:
+
+- `POST /application/release` — publish a new release (token-gated).
+- `PATCH /application/release/{id}/enable` | `/disable` — toggle without deleting.
+- `GET /application/release/{id}` — inspect.
+- `POST /application/release/filter` — list / page.
+
+Mobile clients do **not** call these endpoints.
