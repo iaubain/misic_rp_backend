@@ -218,7 +218,7 @@ public class ParkingInspectionServiceImpl implements ParkingInspectionService {
     }
 
     private static String currentUser(RequestBaseData ctx) {
-        if (ctx == null || ctx.authorization() == null || ctx.authorization().isBlank()) return "system";
-        return "authenticated";
+        return rw.misic.parkingmanager.utilities.UtilJwt.auditSubject(
+                ctx == null ? null : ctx.authorization());
     }
 }

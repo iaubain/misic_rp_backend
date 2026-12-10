@@ -102,14 +102,13 @@ public abstract class AbstractCrudService<E, K, D> implements CrudService<E, K, 
     }
 
     /**
-     * Resolve the current acting user from the request context. Subclasses can override
-     * once identity_provider is wired; default returns "system" when no token is present.
+     * Resolve the current acting user from the request context — profile.phoneNumber when
+     * present on the JWT, falling back to sid, then to the literal {@code "system"}. Signature
+     * is NOT verified here; audit columns are informational only.
      */
     protected String currentUser(RequestBaseData ctx) {
-        if (ctx == null || ctx.authorization() == null || ctx.authorization().isBlank()) {
-            return "system";
-        }
-        return "authenticated";
+        return rw.misic.parkingmanager.utilities.UtilJwt.auditSubject(
+                ctx == null ? null : ctx.authorization());
     }
 
     private E saveOrConflict(E entity) {

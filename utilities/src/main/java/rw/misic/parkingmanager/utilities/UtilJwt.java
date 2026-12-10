@@ -181,6 +181,44 @@ public final class UtilJwt {
         return deriveSessionSecret(serverKey, deviceId, sessionId, null);
     }
 
+    /**
+     * Extract a stable actor identifier from an {@code Authorization} header for audit columns
+     * ({@code created_by} / {@code updated_by}). Prefers {@code profile.phoneNumber} when
+     * present (readable for ops), otherwise falls back to the {@code sid} claim; returns
+     * {@code "system"} when no token is on the header or parsing fails.
+     *
+     * <p>Signature is <b>not verified</b> here — audit columns are informational, not an authz
+     * surface. The actual authz check happens at the {@code @RequiresValidToken} interceptor.
+     */
+    public static String auditSubject(String authorizationHeader) {
+        String token = extractBearerToken(authorizationHeader);
+        if (token == null) return "system";
+        try {
+            Object profile = readClaim(token, "profile");
+            if (profile instanceof Map<?, ?> map) {
+                Object phone = map.get("phoneNumber");
+                if (phone != null && !String.valueOf(phone).isBlank()) {
+                    return String.valueOf(phone);
+                }
+            }
+            String sid = readSessionId(token);
+            return sid == null || sid.isBlank() ? "system" : sid;
+        } catch (Exception ex) {
+            return "system";
+        }
+    }
+
+    /** {@code "Bearer xyz"} → {@code "xyz"}; raw tokens are returned as-is. Null / blank → null. */
+    private static String extractBearerToken(String header) {
+        if (header == null || header.isBlank()) return null;
+        String trimmed = header.trim();
+        if (trimmed.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            String tail = trimmed.substring(7).trim();
+            return tail.isEmpty() ? null : tail;
+        }
+        return trimmed;
+    }
+
     /** 32 bytes of CSPRNG output, base64url-encoded without padding. */
     public static String newSessionSalt() {
         byte[] b = new byte[32];

@@ -333,8 +333,4 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         return new Date(base.getTime() + d.toMillis());
     }
 
-    private static String currentUser(RequestBaseData ctx) {
-        if (ctx == null || ctx.authorization() == null || ctx.authorization().isBlank()) return "system";
-        return "authenticated";
-    }
 }

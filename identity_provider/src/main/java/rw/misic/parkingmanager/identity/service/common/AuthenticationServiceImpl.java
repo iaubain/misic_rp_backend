@@ -185,7 +185,11 @@ public class AuthenticationServiceImpl implements AuthenticationService {
 
         int ttlSec = props.getAccessTokenTtlMinutes() * 60;
         Map<String, Object> extraClaims = buildAuthClaimsFromSession(session);
-        String newAccess = UtilJwt.generate(session.getId(), session.getUserId(),
+        // sub is the HMAC-pseudonymised user id — same derivation as /authenticate so refreshed
+        // tokens don't leak the raw session.userId. (Prior refresh path passed the raw id here
+        // and bypassed digestUserId — fixed.)
+        String subject = UtilJwt.digestUserId(props.getJwtServerKey(), session.getUserId());
+        String newAccess = UtilJwt.generate(session.getId(), subject,
                 session.getSessionSecret(), ttlSec, extraClaims);
         // Keep the refresh token stable across refreshes — the mobile stores it once at login
         // and reuses it until the session is logged out or archived by the scheduler. Only the
@@ -324,10 +328,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     }
 
     private static String currentUser(RequestBaseData ctx) {
-        if (ctx == null || ctx.authorization() == null || ctx.authorization().isBlank()) {
-            return "system";
-        }
-        return "authenticated";
+        return UtilJwt.auditSubject(ctx == null ? null : ctx.authorization());
     }
 
     private static String nullSafe(String s) {
