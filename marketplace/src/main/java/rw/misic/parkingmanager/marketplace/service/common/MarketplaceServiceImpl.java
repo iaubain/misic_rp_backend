@@ -13,6 +13,8 @@ import rw.misic.parkingmanager.marketplace.models.database.parking_manager.AppRe
 import rw.misic.parkingmanager.marketplace.repository.read.parking_manager.AppReleaseReadRepository;
 import rw.misic.parkingmanager.marketplace.repository.write.parking_manager.AppCheckLogWriteRepository;
 import rw.misic.parkingmanager.marketplace.repository.write.parking_manager.AppReleaseWriteRepository;
+import rw.misic.parkingmanager.marketplace_util.AppUpdateInfo;
+import rw.misic.parkingmanager.marketplace_util.AppUpdateResolver;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
@@ -22,7 +24,7 @@ import java.util.Date;
 import java.util.List;
 
 @Service
-public class MarketplaceServiceImpl implements MarketplaceService {
+public class MarketplaceServiceImpl implements MarketplaceService, AppUpdateResolver {
 
     private static final Logger log = LoggerFactory.getLogger(MarketplaceServiceImpl.class);
 
@@ -50,52 +52,81 @@ public class MarketplaceServiceImpl implements MarketplaceService {
         requireNotBlank("packageName", packageName);
         requireNotBlank("countryCode", countryCode);
 
-        List<AppRelease> latestPage = releaseReadRepo.findLatestEnabled(
-                appName, packageName, countryCode, PageRequest.of(0, 1));
-
-        boolean isBehind;
-        boolean forceUpdate;
-        int recommendedVersion;
-        String downloadUrl;
-
-        if (latestPage.isEmpty()) {
-            // Nothing published for this app/country yet — tell the mobile it's current.
-            isBehind = false;
-            forceUpdate = false;
-            recommendedVersion = clientVersionCode;
-            downloadUrl = null;
-        } else {
-            AppRelease latest = latestPage.getFirst();
-            recommendedVersion = latest.getVersionCode();
-            downloadUrl = latest.getDownloadUrl();
-
-            if (clientVersionCode >= latest.getVersionCode()) {
-                isBehind = false;
-                forceUpdate = false;
-            } else {
-                isBehind = true;
-                // forceUpdate = latest.forceUpdate
-                //   OR  clientVersionCode < latest.minSupportedVersionCode (hard floor)
-                //   OR  any enabled intermediate release has forceUpdate=true.
-                boolean latestForces = latest.isForceUpdate();
-                boolean belowFloor = latest.getMinSupportedVersionCode() != null
-                        && clientVersionCode < latest.getMinSupportedVersionCode();
-                boolean intermediateForces = !releaseReadRepo.findForceUpdateInRange(
-                        appName, packageName, countryCode,
-                        clientVersionCode, latest.getVersionCode()).isEmpty();
-                forceUpdate = latestForces || belowFloor || intermediateForces;
-            }
-        }
+        Resolution r = resolveInternal(appName, packageName, countryCode, clientVersionCode);
 
         if (props.getCheckLog().isEnabled()) {
             writeCheckLog(deviceSerialNumber, appName, packageName, countryCode,
                     clientVersionCode, clientVersionName,
-                    recommendedVersion, isBehind, forceUpdate);
+                    r.recommendedVersion, r.isBehind, r.forceUpdate);
         }
 
-        return CheckUpdateResponse.of(isBehind, forceUpdate, downloadUrl,
-                recommendedVersion, packageName, appName, countryCode);
+        return CheckUpdateResponse.of(r.isBehind, r.forceUpdate, r.downloadUrl,
+                r.recommendedVersion, packageName, appName, countryCode);
     }
+
+    /**
+     * Resolver hook used by the identity module at /authenticate to embed an {@link AppUpdateInfo}
+     * block on the response — mobile uses it to kick off a background download without an extra
+     * round trip. Returns {@code null} when the request didn't carry enough context so callers
+     * can treat "no info" the same as "no update".
+     */
+    @Override
+    @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
+    public AppUpdateInfo resolve(String appName, String packageName, String countryCode,
+                                 Integer versionCode, String deviceSerialNumber) {
+        if (appName == null || appName.isBlank()
+                || packageName == null || packageName.isBlank()
+                || countryCode == null || countryCode.isBlank()
+                || versionCode == null) {
+            return null;
+        }
+        Resolution r = resolveInternal(appName, packageName, countryCode, versionCode);
+        return new AppUpdateInfo(
+                r.forceUpdate,   // requireUpdate mirrors forceUpdate for mobile ergonomics
+                r.isBehind,
+                r.forceUpdate,
+                r.downloadUrl,
+                r.recommendedVersion,
+                appName,
+                packageName,
+                countryCode
+        );
+    }
+
+    /** Core compare — shared by the HTTP endpoint and the cross-module resolver. */
+    private Resolution resolveInternal(String appName, String packageName, String countryCode,
+                                       int clientVersionCode) {
+        List<AppRelease> latestPage = releaseReadRepo.findLatestEnabled(
+                appName, packageName, countryCode, PageRequest.of(0, 1));
+
+        if (latestPage.isEmpty()) {
+            // Nothing published for this app/country yet — tell the mobile it's current.
+            return new Resolution(false, false, clientVersionCode, null);
+        }
+
+        AppRelease latest = latestPage.getFirst();
+        int recommended = latest.getVersionCode();
+        String downloadUrl = latest.getDownloadUrl();
+
+        if (clientVersionCode >= latest.getVersionCode()) {
+            return new Resolution(false, false, recommended, downloadUrl);
+        }
+
+        // forceUpdate = latest.forceUpdate
+        //   OR  clientVersionCode < latest.minSupportedVersionCode (hard floor)
+        //   OR  any enabled intermediate release has forceUpdate=true.
+        boolean latestForces = latest.isForceUpdate();
+        boolean belowFloor = latest.getMinSupportedVersionCode() != null
+                && clientVersionCode < latest.getMinSupportedVersionCode();
+        boolean intermediateForces = !releaseReadRepo.findForceUpdateInRange(
+                appName, packageName, countryCode,
+                clientVersionCode, latest.getVersionCode()).isEmpty();
+        return new Resolution(true, latestForces || belowFloor || intermediateForces,
+                recommended, downloadUrl);
+    }
+
+    private record Resolution(boolean isBehind, boolean forceUpdate,
+                              int recommendedVersion, String downloadUrl) {}
 
     private void writeCheckLog(String deviceSerialNumber, String appName, String packageName,
                                String countryCode, int clientVersionCode, String clientVersionName,

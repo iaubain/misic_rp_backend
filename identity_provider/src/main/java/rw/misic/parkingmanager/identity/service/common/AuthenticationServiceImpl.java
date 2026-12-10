@@ -58,6 +58,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     private final AuthProperties props;
     private final ApplicationEventPublisher events;
     private final Map<String, TokenValidator> validatorByType;
+    /** Nullable — marketplace module may be absent (unit tests, slimmed deploys). */
+    private final rw.misic.parkingmanager.marketplace_util.AppUpdateResolver appUpdateResolver;
 
     public AuthenticationServiceImpl(
             MisicLegacyAuthFacade legacy,
@@ -65,7 +67,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             UserSessionWriteRepository sessionWriteRepo,
             AuthProperties props,
             ApplicationEventPublisher events,
-            List<TokenValidator> tokenValidators
+            List<TokenValidator> tokenValidators,
+            org.springframework.beans.factory.ObjectProvider<rw.misic.parkingmanager.marketplace_util.AppUpdateResolver> appUpdateResolver
     ) {
         this.legacy = legacy;
         this.sessionService = sessionService;
@@ -76,7 +79,9 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 .collect(Collectors.toMap(
                         v -> v.supportedType().toLowerCase(Locale.ROOT),
                         v -> v));
-        log.info("registered token validators: {}", validatorByType.keySet());
+        this.appUpdateResolver = appUpdateResolver.getIfAvailable();
+        log.info("registered token validators: {}; appUpdateResolver={}",
+                validatorByType.keySet(), this.appUpdateResolver == null ? "absent" : "present");
     }
 
     @Override
@@ -162,6 +167,24 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                 saved.getUserId(), saved.getId(), saved.getSessionStarts()));
         log.info("session {} created for userId={} ({})", saved.getId(), agent.userId(), agent.phoneNumber());
 
+        // Ask the marketplace resolver for the latest-release view from the device's perspective.
+        // Null-safe on both the resolver (may not be in the classpath) and on inputs (mobile may
+        // not yet send app identity fields — in which case the mobile uses /application/checkUpdate).
+        rw.misic.parkingmanager.marketplace_util.AppUpdateInfo appUpdate = null;
+        if (appUpdateResolver != null) {
+            try {
+                appUpdate = appUpdateResolver.resolve(
+                        request.device().appName(),
+                        request.device().packageName(),
+                        request.device().countryCode(),
+                        request.device().versionCode(),
+                        request.device().id());
+            } catch (Exception ex) {
+                // Never let a marketplace blip block authentication.
+                log.warn("appUpdate resolution for session {} failed: {}", saved.getId(), ex.getMessage());
+            }
+        }
+
         return AuthenticateResponse.success(
                 new SessionBlock(saved.getId(), props.getTokenType(), accessToken, refreshToken, ttlSec),
                 new ProfileBlock(agent.phoneNumber(), names),
@@ -170,7 +193,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                         new DeploymentBlock.ZoneRef(agent.agentZoneId(), agent.agentZoneName()),
                         new DeploymentBlock.LocationRef(agent.locationId(), agent.locationName())
                 ),
-                new SupervisorBlock(agent.supervisorId(), agent.supervisorMsisdn(), agent.supervisorNames())
+                new SupervisorBlock(agent.supervisorId(), agent.supervisorMsisdn(), agent.supervisorNames()),
+                appUpdate
         );
     }
 

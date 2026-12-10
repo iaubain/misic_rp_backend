@@ -49,6 +49,10 @@
             <groupId>rw.misic</groupId>
             <artifactId>integrations</artifactId>
         </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
+            <artifactId>marketplace-util</artifactId>
+        </dependency>
     </dependencies>
 
 </project>

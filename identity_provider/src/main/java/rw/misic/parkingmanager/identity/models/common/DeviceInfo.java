@@ -53,6 +53,25 @@ public record DeviceInfo(
         @Schema(description = "Current network class. Free-form; suggested values: WIFI, "
                 + "CELLULAR, CELLULAR_4G, CELLULAR_3G, CELLULAR_2G, ETHERNET, OFFLINE, UNKNOWN.",
                 example = "CELLULAR_4G")
-        String networkStatus
+        String networkStatus,
+
+        // ---- App-identity block (optional) ----------------------------------------------------
+        // Sent on /authenticate so the response can carry an appUpdate block pointing at the
+        // latest release. If any of the four below are omitted the resolver returns null and the
+        // mobile falls back to GET /application/checkUpdate.
+        @Schema(description = "Marketplace app identifier, e.g. MISIC_CONDUCTOR.",
+                example = "MISIC_CONDUCTOR")
+        String appName,
+
+        @Schema(description = "Android package id of the running build.",
+                example = "com.misic.conductor")
+        String packageName,
+
+        @Schema(description = "ISO country code the mobile is operating in (lowercase).",
+                example = "rw")
+        String countryCode,
+
+        @Schema(description = "Current versionCode of the running build.", example = "29")
+        Integer versionCode
 ) {
 }

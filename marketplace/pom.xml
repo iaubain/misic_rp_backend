@@ -47,6 +47,10 @@
         </dependency>
         <dependency>
             <groupId>rw.misic</groupId>
+            <artifactId>marketplace-util</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>rw.misic</groupId>
             <artifactId>identity_provider</artifactId>
         </dependency>
     </dependencies>

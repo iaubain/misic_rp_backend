@@ -103,6 +103,27 @@ public class NotificationTemplateSeeder {
                                    Map.entry("session_id", "${sessionId}"),
                                    Map.entry("device_serial_number", "${deviceSerialNumber}"))))
             ),
+            /* FCM nudge to make the mobile re-check for an app update out-of-band.
+             * Carries the target build identity + downloadUrl so the mobile can act
+             * without calling /checkUpdate first; TTL is 1 day since the mobile may be
+             * offline when ops publish. forceUpdate is a string ("true"/"false") to
+             * match the checkUpdate shape; placeholders filled by the caller. */
+            new Default(
+                    "APP_UPDATE_AVAILABLE",
+                    null,
+                    null,
+                    List.of("FIREBASE"),
+                    linked(Map.entry("priority", "HIGH"),
+                           Map.entry("ttl", "86400s"),
+                           Map.entry("data", linked(
+                                   Map.entry("type", "APP_UPDATE_AVAILABLE"),
+                                   Map.entry("app_name", "${appName}"),
+                                   Map.entry("package_name", "${packageName}"),
+                                   Map.entry("country_code", "${countryCode}"),
+                                   Map.entry("version_code", "${versionCode}"),
+                                   Map.entry("force_update", "${forceUpdate}"),
+                                   Map.entry("download_url", "${downloadUrl}"))))
+            ),
             /* ---- Owner-notify SMS: CAR_IN_ACTION  (lang-prefixed names resolved by VehicleOwnerNotifyBridge) ---- */
             new Default(
                     "FR_CAR_IN_ACTION", null,
@@ -139,7 +160,8 @@ public class NotificationTemplateSeeder {
 
     // Mobile relies on data.type to route pushes; earlier seeds predate the discriminator.
     private static final List<String> FCM_TEMPLATES_WITH_TYPE = List.of(
-            "INSPECTION_CALL", "PARK_IN_CONFIRMATION", "PARK_OUT_COMPLETED", "SESSION_LOGGED_OUT");
+            "INSPECTION_CALL", "PARK_IN_CONFIRMATION", "PARK_OUT_COMPLETED", "SESSION_LOGGED_OUT",
+            "LOCATION_PROBE", "APP_UPDATE_AVAILABLE");
 
     private final NotificationTemplateReadRepository readRepo;
     private final NotificationTemplateWriteRepository writeRepo;

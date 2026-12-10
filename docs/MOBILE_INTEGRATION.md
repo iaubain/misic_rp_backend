@@ -76,7 +76,11 @@ wire (never returned). To rotate later use §1.6.
     "id": "andr_uid_abc123",
     "appVersion": "v29",
     "deviceOs": "Android 16",
-    "firebaseToken": "fqcYKPFSTAiv1qKBrKFoxO:APA91bFmz..."
+    "firebaseToken": "fqcYKPFSTAiv1qKBrKFoxO:APA91bFmz...",
+    "appName": "MISIC_CONDUCTOR",
+    "packageName": "com.misic.conductor",
+    "countryCode": "rw",
+    "versionCode": 29
   }
 }
 ```
@@ -89,6 +93,7 @@ wire (never returned). To rotate later use §1.6.
 | `device.firebaseToken` | current FCM registration token; rotate later via §1.6 |
 | `device.appStatus` | optional. `ACTIVE` / `PAUSED` / `DESTROYED` / `CRASHED`. Only meaningful on `POST /api/v1/location` (§10); auth ignores it. |
 | `device.sessionStatus` | optional. `ACTIVE` / `EXPIRED`. Same story — location-only. |
+| `device.appName` / `packageName` / `countryCode` / `versionCode` | optional, send **all four** or skip. When present, the response adds an `appUpdate` block pointing at the latest release (saves a round-trip to §12.2). If any of the four is missing the server skips the lookup and you fall back to `GET /application/checkUpdate`. |
 
 **Success — 200**
 
@@ -108,7 +113,17 @@ wire (never returned). To rotate later use §1.6.
     "role":       { "id": 4, "name": "Parking conductor" },
     "deployment": { "zone": { "id": 128, "name": "Kicukiro Centre" },
                     "location": { "id": "1030603", "name": "Kicukiro" } },
-    "supervisor": { "id": 747, "msisdn": "0732767440", "names": "MUGIRAMPUHWE BARTHAZAR" }
+    "supervisor": { "id": 747, "msisdn": "0732767440", "names": "MUGIRAMPUHWE BARTHAZAR" },
+    "appUpdate": {
+      "requireUpdate":     true,
+      "isBehind":          true,
+      "forceUpdate":       true,
+      "downloadUrl":       "https://misic-downloads.galaxygroup.biz/conductor/1.35.0.apk",
+      "latestVersionCode": 35,
+      "appName":           "MISIC_CONDUCTOR",
+      "packageName":       "com.misic.conductor",
+      "countryCode":       "rw"
+    }
   }
 }
 ```
@@ -118,6 +133,10 @@ Client notes:
 - The real userId never leaves the backend via responses — if a UI needs to display "it's you", use the login response's `profile.names` / role; otherwise rely on `sub` for identity continuity between sessions.
 - `role.id == 4` = conductor (payment/history/dashboard auto-scoped server-side).
 - Schedule silent refresh at ~`expiresInSec * 0.8`.
+- **`appUpdate` block** (present only when the four `device.appName/packageName/countryCode/versionCode` fields were on the request AND a release matches). Treat it as the same data §12.2 returns:
+  - `requireUpdate == true` → kick off the background APK download now; when it finishes, pop the update screen (same page the "Rebimpinduka" menu opens).
+  - `isBehind == true` + `requireUpdate == false` → optional upgrade; show a dismissible prompt.
+  - Field absent / `null` → no new release; nothing to do.
 
 **Errors**
 
@@ -1067,17 +1086,53 @@ dashboards will surface "quiet device" via `locationUpdateTimestamp` null / old.
 (rare, but possible on a dodgy mobile network), respond to one and discard the other —
 the server is fine with any response, not expecting one per probe.
 
-### 7.6 Mobile router skeleton
+### 7.6 `APP_UPDATE_AVAILABLE` — silent update nudge
+
+Fires when ops want to force an out-of-band version check without waiting for the next app
+launch. Data-only (no visible banner); the mobile reads the payload, decides what to do, and
+opens the "Rebimpinduka" update screen when a download completes.
+
+Shape:
+
+```json
+{
+  "data": {
+    "type":          "APP_UPDATE_AVAILABLE",
+    "app_name":      "MISIC_CONDUCTOR",
+    "package_name":  "com.misic.conductor",
+    "country_code":  "rw",
+    "version_code":  "35",
+    "force_update":  "true",
+    "download_url":  "https://misic-downloads.galaxygroup.biz/conductor/1.35.0.apk"
+  }
+}
+```
+
+`force_update` is a **string** `"true"` / `"false"` (FCM data values are strings — matches §12.3).
+
+Mobile reaction:
+- `force_update == "true"` → start background APK download. When it finishes, open the update
+  screen so the user installs it before continuing.
+- `force_update == "false"` → either show a dismissible banner or just route to the update
+  screen on the next launch — product call.
+- Always honour the `version_code` on the push; if the installed version already matches or
+  exceeds it, treat as a no-op (handles racing with a prior update that already landed).
+
+TTL is **24h** — FCM retains it long enough for a phone that was off / out of coverage to still
+receive the nudge when it comes back online.
+
+### 7.7 Mobile router skeleton
 
 ```js
 function onFcmMessage(remoteMessage) {
   const type = remoteMessage.data?.type;
   switch (type) {
-    case "INSPECTION_CALL":       return handleInspection(remoteMessage.data);
-    case "PARK_IN_CONFIRMATION":  return handleParkInConfirmation(remoteMessage.data);
-    case "PARK_OUT_COMPLETED":    return handleParkOutReceipt(remoteMessage.data);
-    case "SESSION_LOGGED_OUT":    return handleSessionTerminated(remoteMessage.data);
-    case "LOCATION_PROBE":        return handleLocationProbe(remoteMessage.data);   // silent
+    case "INSPECTION_CALL":        return handleInspection(remoteMessage.data);
+    case "PARK_IN_CONFIRMATION":   return handleParkInConfirmation(remoteMessage.data);
+    case "PARK_OUT_COMPLETED":     return handleParkOutReceipt(remoteMessage.data);
+    case "SESSION_LOGGED_OUT":     return handleSessionTerminated(remoteMessage.data);
+    case "LOCATION_PROBE":         return handleLocationProbe(remoteMessage.data);   // silent
+    case "APP_UPDATE_AVAILABLE":   return handleAppUpdate(remoteMessage.data);       // silent
     default:
       console.warn("unknown FCM type", type, remoteMessage);
   }
@@ -1247,6 +1302,19 @@ uses it as the upstream correlation id.
   client-compat. `forceUpdate=true` is a modal; `isBehind=true` with
   `forceUpdate=false` is dismissible. `downloadUrl=null` means "no catalog
   entry for this app/country yet".
+- **Authenticate response carries `appUpdate`** (§1.1) when the request's
+  `device` block includes `appName`, `packageName`, `countryCode`,
+  `versionCode`. Shape mirrors `AppUpdateInfo`
+  (`requireUpdate`, `isBehind`, `forceUpdate`, `downloadUrl`,
+  `latestVersionCode`, …). Mobile uses `requireUpdate == true` to
+  auto-start a background APK download without an extra round trip.
+- **`APP_UPDATE_AVAILABLE` FCM template** (§7.6) — data-only push the
+  server fires when ops want to nudge devices to re-check out of band
+  (pre-launch, between authenticate cycles). Carries `app_name`,
+  `package_name`, `country_code`, `version_code`, `force_update` (string
+  `"true"`/`"false"`), `download_url`. Mobile reacts by downloading in
+  the background and opening the update screen on completion. See §12.8
+  for the unified mobile update manager pattern.
 
 ---
 
@@ -1656,7 +1724,47 @@ Client does nothing. (Treat `downloadUrl == null` as "no catalog" even if
 | 400 | `MARKETPLACE_PARAM_REQUIRED` | missing `appName`, `packageName`, or `countryCode` on the request. |
 | 5xx | — | server unreachable / internal error. Treat as "no update" and move on — never block the app on a marketplace failure. |
 
-### 12.8 Admin surface (not called from mobile)
+### 12.8 Mobile UX flows (reference)
+
+Three triggers end up at the same download-and-install logic. The server-side shapes
+(`appUpdate` block, `/checkUpdate`, `APP_UPDATE_AVAILABLE` push) are designed so the mobile
+can implement a single update manager that all three feed into.
+
+**(a) "Rebimpinduka" menu — manual check**
+
+A dedicated page that shows the current installed version + a button:
+- Button pressed → `GET /application/checkUpdate` (§12.2).
+- `isBehind == "true"` → download the APK from `downloadUrl`. Show progress.
+- When download completes → swap the button to "Fungura" (Open), which opens the OS install
+  prompt for the downloaded APK path.
+- Already-downloaded APK detection → cache the last `(appName, versionCode, localPath)`
+  tuple in the mobile DB; if the server returns the same `versionCode` and the file still
+  exists, go straight to "Fungura".
+
+**(b) Auto-check on authentication**
+
+On `/authenticate` success (§1.1) inspect `data.appUpdate`:
+- `requireUpdate == true` → kick off the background APK download immediately; once it
+  finishes, open the "Rebimpinduka" page pointed at the downloaded file (equivalent to the
+  "Fungura" state of flow (a)).
+- `requireUpdate == false` with `isBehind == true` → show a dismissible update banner.
+- Field null / missing → skip.
+
+**(c) Launch heartbeat**
+
+On app launch, after the splash screen finishes, call `GET /application/checkUpdate` once
+(wait ~1-2s so you don't block the UI). Same reaction as flow (a) — download in the
+background, surface the "Fungura" button when ready.
+
+**(d) FCM push (§7.6)**
+
+Receive `APP_UPDATE_AVAILABLE` → same path as flow (c): download in background, open the
+update page when ready. `force_update == "true"` bumps to a modal that blocks the UI.
+
+All four routes converge on **"download → open update page when APK is on disk"**. Don't
+duplicate the logic per trigger; wire them all into one manager.
+
+### 12.9 Admin surface (not called from mobile)
 
 Operators publish and toggle releases via:
 

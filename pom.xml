@@ -33,6 +33,7 @@
         <module>parking_operations</module>
         <module>payment</module>
         <module>location</module>
+        <module>marketplace-util</module>
         <module>marketplace</module>
         <module>application</module>
     </modules>
@@ -144,6 +145,11 @@
             <dependency>
                 <groupId>rw.misic</groupId>
                 <artifactId>location</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>rw.misic</groupId>
+                <artifactId>marketplace-util</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

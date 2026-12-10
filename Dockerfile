@@ -38,6 +38,7 @@ COPY payment-util/pom.xml             payment-util/
 COPY parking_operations/pom.xml       parking_operations/
 COPY payment/pom.xml                  payment/
 COPY location/pom.xml                 location/
+COPY marketplace-util/pom.xml         marketplace-util/
 COPY marketplace/pom.xml              marketplace/
 COPY application/pom.xml              application/
 
@@ -60,6 +61,7 @@ COPY payment-util/src             payment-util/src
 COPY parking_operations/src       parking_operations/src
 COPY payment/src                  payment/src
 COPY location/src                 location/src
+COPY marketplace-util/src         marketplace-util/src
 COPY marketplace/src              marketplace/src
 COPY application/src              application/src
 
