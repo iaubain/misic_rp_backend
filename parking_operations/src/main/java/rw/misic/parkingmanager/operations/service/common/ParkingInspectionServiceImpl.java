@@ -17,15 +17,22 @@ import rw.misic.parkingmanager.operations.repository.write.parking_manager.Parki
 import rw.misic.parkingmanager.operations.service.event.InspectionActionedEvent;
 import rw.misic.parkingmanager.operations.service.event.InspectionReopenedEvent;
 import rw.misic.parkingmanager.operations.service.event.ParkInInitiatedEvent;
+import rw.misic.parkingmanager.utilities.UtilSerializer;
 import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 import rw.misic.parkingmanager.utilities.exception.ResourceNotFoundException;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
 import rw.misic.parkingmanager.utilities.query.PageResponse;
 import rw.misic.parkingmanager.utilities.service.RequestBaseData;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @Service
 public class ParkingInspectionServiceImpl implements ParkingInspectionService {
@@ -181,9 +188,33 @@ public class ParkingInspectionServiceImpl implements ParkingInspectionService {
         fresh.setBillingRecorded(false);
         fresh.setBillingRetryCount(0);
         fresh.setExistingBalance(BigDecimal.ZERO);
+        // Leave a crumb pointing at the auto-closed predecessor so ops can trace the lineage.
+        fresh.setActions(appendAction(null, Map.of(
+                "actionName",    "ReopeningParkingSession",
+                "correlationId", old.getId(),
+                "message",       "successor of auto-closed log; parkIn resumed at previous parkOut"
+        )));
         ParkingLog saved = parkingLogWriteRepo.save(fresh);
         events.publishEvent(new ParkInInitiatedEvent(saved.getId(), saved.getVehicleType()));
         return saved;
+    }
+
+    /**
+     * Append an entry to a ParkingLog.actions array, returning the (possibly new) array.
+     * Entries are whatever shape the caller supplies, but convention is
+     * {@code {actionName, correlationId, message}}.
+     */
+    private static JsonNode appendAction(JsonNode existing, Map<String, ?> entry) {
+        ArrayNode arr = (existing != null && existing.isArray())
+                ? (ArrayNode) existing.deepCopy()
+                : JsonNodeFactory.instance.arrayNode();
+        ObjectNode node = JsonNodeFactory.instance.objectNode();
+        Map<String, Object> ordered = new LinkedHashMap<>(entry);
+        for (Map.Entry<String, Object> e : ordered.entrySet()) {
+            node.set(e.getKey(), UtilSerializer.toJsonNode(e.getValue()));
+        }
+        arr.add(node);
+        return arr;
     }
 
     private static String currentUser(RequestBaseData ctx) {

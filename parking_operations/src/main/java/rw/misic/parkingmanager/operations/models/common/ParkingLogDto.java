@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.tariff.models.database.parking_manager.Tariff;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.Date;
@@ -37,6 +38,7 @@ public record ParkingLogDto(
         String parkingChargeId,
         Date balanceFetchedAt,
         Date nextInspectionDue,
+        JsonNode actions,
         Date createdDate,
         Date updatedDate
 ) {
@@ -62,6 +64,7 @@ public record ParkingLogDto(
                 pl.getParkingChargeId(),
                 pl.getBalanceFetchedAt(),
                 pl.getNextInspectionDue(),
+                pl.getActions(),
                 pl.getCreatedDate(),
                 pl.getUpdatedDate()
         );

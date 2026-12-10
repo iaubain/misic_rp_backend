@@ -10,8 +10,11 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import rw.misic.parkingmanager.operations.models.common.ParkingStatus;
 import rw.misic.parkingmanager.utilities.models.database.BaseEntity;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.Date;
@@ -79,4 +82,9 @@ public class ParkingLogArch extends BaseEntity {
 
     @Column(name = "billing_last_error", length = 1000)
     private String billingLastError;
+
+    /** Snapshot of ParkingLog.actions — audit trail for cross-lifecycle operations. */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "actions")
+    private JsonNode actions;
 }

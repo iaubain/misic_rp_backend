@@ -16,10 +16,13 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import rw.misic.parkingmanager.identity.models.database.parking_manager.UserSession;
 import rw.misic.parkingmanager.operations.models.common.ParkingStatus;
 import rw.misic.parkingmanager.tariff.models.database.parking_manager.Tariff;
 import rw.misic.parkingmanager.utilities.models.database.BaseEntity;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.Date;
@@ -110,6 +113,16 @@ public class ParkingLog extends BaseEntity {
 
     @Column(name = "billing_retry_count", nullable = false)
     private int billingRetryCount = 0;
+
+    /**
+     * Free-form audit trail for operations that mutate this row across its lifecycle —
+     * reopenings, merges, overrides, anything that benefits from leaving a crumb for ops to
+     * trace later. Shape: {@code [{"actionName": "...", "correlationId": "...", "message": "..."}]}.
+     * Starts {@code null}; appenders should initialize to an empty array before pushing.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "actions")
+    private JsonNode actions;
 
     /**
      * How much the vehicle owes right now, combining the current stay with any pre-existing
