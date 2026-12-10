@@ -49,12 +49,26 @@ public class InspectionNotificationBridge {
             readOnly = true,
             transactionManager = "parkingManagerReadTransactionManager")
     public void on(InspectionCreatedEvent event) {
-        if (event.kind() != InspectionKind.REGULAR) return;
+        dispatch(event.inspectionId(), event.parkingLogId(), event.kind(), "created");
+    }
 
-        ParkingLog pl = parkingLogRepo.findById(event.parkingLogId()).orElse(null);
+    /** Reopen = AUTO_COMPLETED → ONGOING. Fire the same FCM so the conductor sees a fresh
+     *  inspection prompt even though the row is reused. */
+    @EventListener
+    @Transactional(propagation = Propagation.REQUIRES_NEW,
+            readOnly = true,
+            transactionManager = "parkingManagerReadTransactionManager")
+    public void on(InspectionReopenedEvent event) {
+        dispatch(event.inspectionId(), event.parkingLogId(), event.kind(), "reopened");
+    }
+
+    private void dispatch(String inspectionId, String parkingLogId, InspectionKind kind, String trigger) {
+        if (kind != InspectionKind.REGULAR) return;
+
+        ParkingLog pl = parkingLogRepo.findById(parkingLogId).orElse(null);
         if (pl == null || pl.getParkInSession() == null) {
             log.debug("inspection {} → no parking log or park-in session; skipping notification",
-                    event.inspectionId());
+                    inspectionId);
             return;
         }
 
@@ -67,12 +81,12 @@ public class InspectionNotificationBridge {
         }
 
         Map<String, String> values = new LinkedHashMap<>();
-        values.put("eventId",      event.inspectionId());
+        values.put("eventId",      inspectionId);
         values.put("parkingLogId", pl.getId());
         values.put("plate",        pl.getVehicleNumberPlate());
 
         notifications.sendTemplated(TEMPLATE, fcmToken, pl.getParkInSession().getUserId(), values);
-        log.info("dispatched {} notification for inspection {} (plate={})",
-                TEMPLATE, event.inspectionId(), pl.getVehicleNumberPlate());
+        log.info("dispatched {} notification for inspection {} ({}, plate={})",
+                TEMPLATE, inspectionId, trigger, pl.getVehicleNumberPlate());
     }
 }

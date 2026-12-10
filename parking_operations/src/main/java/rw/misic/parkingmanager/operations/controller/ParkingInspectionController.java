@@ -48,6 +48,20 @@ public class ParkingInspectionController {
                 : service.outOfParking(ctx, id));
     }
 
+    @Operation(summary = "Reopen an AUTO_COMPLETED inspection",
+            description = "Flips an AUTO_COMPLETED inspection back to ONGOING and re-fires the " +
+                    "INSPECTION_CALL FCM to the conductor. Idempotent on ONGOING rows (just " +
+                    "re-fires the FCM). USER_COMPLETED rows are rejected — raise a new inspection " +
+                    "instead.")
+    @RequiresValidToken
+    @PatchMapping("/{id}/reopen")
+    public ApiResponse<ParkingInspectionCall> reopen(
+            @RequestHeader Map<String, String> headers,
+            @PathVariable String id
+    ) {
+        return ApiResponse.ok(service.reopen(RequestBaseData.fromHeaders(headers), id));
+    }
+
     @Operation(summary = "Get an inspection by id")
     @RequiresValidToken
     @GetMapping("/{id}")

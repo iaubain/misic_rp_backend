@@ -11,6 +11,12 @@ public interface ParkingInspectionService {
 
     ParkingInspectionCall outOfParking(RequestBaseData ctx, String inspectionId);
 
+    /**
+     * Flip an AUTO_COMPLETED inspection back to ONGOING and re-fire the FCM prompt. Idempotent
+     * on an already-ONGOING row; rejected on USER_COMPLETED (the conductor already resolved it).
+     */
+    ParkingInspectionCall reopen(RequestBaseData ctx, String inspectionId);
+
     ParkingInspectionCall getById(RequestBaseData ctx, String id);
 
     PageResponse<ParkingInspectionCall> filter(RequestBaseData ctx, FilterRequest filter);

@@ -119,8 +119,10 @@ public class FirebaseNotificationSender implements NotificationSender {
             // (e.g. "Not in GZIP format" from an upstream proxy). In practice the device still
             // receives the push, so retrying here just spams the user. Stamp success, log at
             // WARN so operators can still trace the SDK anomaly.
-            log.warn("[firebase:{}] unconfirmed delivery (fire-and-forget) to={}: {}",
-                    name, message.destination(), ex.getMessage());
+            log.warn("[firebase:{}] unconfirmed delivery (fire-and-forget) to={} class={} msg={} rootCause={}",
+                    name, message.destination(), ex.getClass().getName(), ex.getMessage(),
+                    rootCauseDescription(ex));
+            log.debug("[firebase:{}] unconfirmed delivery stack:", name, ex);
             return NotificationResult.ok(name);
         }
     }
@@ -229,6 +231,16 @@ public class FirebaseNotificationSender implements NotificationSender {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    /** Walk the cause chain and describe the root — lets us tell apart an SDK parse-fail vs
+     *  a transport-layer glitch when the top-level message is just "Not in GZIP format". */
+    private static String rootCauseDescription(Throwable ex) {
+        Throwable t = ex;
+        while (t.getCause() != null && t.getCause() != t) {
+            t = t.getCause();
+        }
+        return t.getClass().getName() + ": " + t.getMessage();
     }
 
     private static String textOrNull(JsonNode cfg, String field) {
