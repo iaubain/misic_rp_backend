@@ -60,7 +60,7 @@ public class UserLocationServiceImpl implements UserLocationService {
         requireDeviceSerial(deviceSerialNumber);
 
         UserLocation saved = persistFix(session, deviceSerialNumber, request.device(), request.location());
-        emitRecorded(session.sessionId(), deviceSerialNumber, saved.getCreatedDate());
+        emitRecorded(session.sessionId(), deviceSerialNumber, saved);
 
         return new LocationCreateResponse(1, saved, cadenceFor(session.sessionId()));
     }
@@ -82,10 +82,10 @@ public class UserLocationServiceImpl implements UserLocationService {
             UserLocation saved = persistFix(session, deviceSerialNumber, request.device(), fix);
             latest = saved;
         }
-        // Emit ONE recorded event per batch, carrying the latest timestamp — the identity-side
-        // listener just updates a metadata column, so N events for a batch would be wasteful.
+        // Emit ONE recorded event per batch, carrying the latest fix — the identity-side listener
+        // just writes a metadata column, so N events for a batch would be wasteful.
         if (latest != null) {
-            emitRecorded(session.sessionId(), deviceSerialNumber, latest.getCreatedDate());
+            emitRecorded(session.sessionId(), deviceSerialNumber, latest);
         }
 
         return new LocationCreateResponse(request.fixes().size(), latest, cadenceFor(session.sessionId()));
@@ -117,12 +117,17 @@ public class UserLocationServiceImpl implements UserLocationService {
         return writeRepo.save(row);
     }
 
-    private void emitRecorded(String sessionId, String deviceSerialNumber, Date recordedAt) {
+    private void emitRecorded(String sessionId, String deviceSerialNumber, UserLocation saved) {
         events.publishEvent(DomainEvent.of(
                 UserLocationRecordedEvent.EVENT_TYPE,
                 "location",
                 sessionId,
-                new UserLocationRecordedEvent(sessionId, deviceSerialNumber, recordedAt)
+                new UserLocationRecordedEvent(
+                        sessionId,
+                        deviceSerialNumber,
+                        saved.getCreatedDate(),
+                        saved.getLocation()
+                )
         ));
     }
 

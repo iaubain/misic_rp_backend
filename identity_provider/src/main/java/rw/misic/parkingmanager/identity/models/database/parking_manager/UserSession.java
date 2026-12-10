@@ -104,13 +104,19 @@ public class UserSession extends BaseEntity {
     private String firebaseToken;
 
     /**
-     * When this session last published a location fix. Updated by the identity module's
-     * lowest-priority {@code UserLocationRecordedListener} on every
-     * {@code location.user.recorded} event. Null means "no fix on record" — the location
+     * The session's last-known location, carried as the raw LocationFix JSON
+     * ({@code {longitude, latitude, capturedAt, other}}). Updated by the identity
+     * module's lowest-priority {@code UserLocationRecordedListener} on every
+     * {@code location.user.recorded} event. Null means "no fix on record" — the
      * probe scheduler treats that as "always stale, always probe".
+     *
+     * <p>Replaces the previous {@code location_update_timestamp} Date column — we
+     * now carry the full fix so a deployment / team dashboard can render live
+     * positions without an extra join to {@code user_locations}.
      */
-    @Column(name = "location_update_timestamp")
-    private Date locationUpdateTimestamp;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "last_known_location")
+    private JsonNode lastKnownLocation;
 
     /**
      * Per-session location cadence profile. Null → server treats as the configured

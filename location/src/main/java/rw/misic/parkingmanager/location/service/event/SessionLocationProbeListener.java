@@ -99,11 +99,24 @@ public class SessionLocationProbeListener implements DomainEventHandler<SessionL
 
     /** True if the device's most-recent fix is older than the cutoff, or no fix exists. */
     private static boolean isStale(SessionProbeTarget t, Optional<UserLocation> latest, Date cutoff) {
-        // Prefer the session's tracked timestamp (updated by the lowest-priority identity listener).
-        if (t.lastKnownLocationUpdate() != null) {
-            return t.lastKnownLocationUpdate().before(cutoff);
-        }
+        // Prefer the session's tracked fix (written by the lowest-priority identity listener) —
+        // reading capturedAt from the JSON saves a round trip to user_locations in the common case.
+        Date tracked = capturedAt(t.lastKnownLocation());
+        if (tracked != null) return tracked.before(cutoff);
         return latest.map(u -> u.getCreatedDate().before(cutoff)).orElse(true);
+    }
+
+    private static Date capturedAt(tools.jackson.databind.JsonNode fix) {
+        if (fix == null || fix.isNull()) return null;
+        tools.jackson.databind.JsonNode ts = fix.get("capturedAt");
+        if (ts == null || ts.isNull()) return null;
+        String raw = ts.asString();
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return Date.from(java.time.Instant.parse(raw.trim()));
+        } catch (java.time.format.DateTimeParseException ex) {
+            return null;
+        }
     }
 
     /** True when the most recent fix's device.powerMode is SAVER. */

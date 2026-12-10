@@ -75,7 +75,7 @@ public class LocationProbeScheduler {
                         s.getUserId(),
                         deviceSerial(s.getDevice()),
                         s.getFirebaseToken(),
-                        s.getLocationUpdateTimestamp()
+                        s.getLastKnownLocation()
                 ));
             }
             SessionLocationProbeBatch batch = new SessionLocationProbeBatch(page, pageSize, totalPages, targets);

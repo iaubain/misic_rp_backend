@@ -9,14 +9,16 @@ import org.springframework.stereotype.Component;
 import rw.misic.parkingmanager.identity_util.event.UserLocationRecordedEvent;
 import rw.misic.parkingmanager.utilities.event.DomainEvent;
 import rw.misic.parkingmanager.utilities.event.DomainEventHandler;
+import tools.jackson.databind.JsonNode;
 
 import javax.sql.DataSource;
 import java.util.Set;
 
 /**
- * Lowest-priority listener for {@code location.user.recorded}. Updates
- * {@code user_sessions.location_update_timestamp} so the next probe cycle can
- * skip devices that have just checked in.
+ * Lowest-priority listener for {@code location.user.recorded}. Stores the full fix on
+ * {@code user_sessions.last_known_location} so the next probe cycle can skip devices
+ * that have just checked in AND so dashboards can render live team positions without
+ * joining {@code user_locations}.
  *
  * <p>Uses JDBC rather than the JPA repo so it can't accidentally trigger a
  * session-load path (which could hit a lazy column or cycle with the active-
@@ -56,18 +58,28 @@ public class UserLocationRecordedListener implements DomainEventHandler<UserLoca
             log.debug("location.user.recorded with no sessionId — ignoring");
             return;
         }
+        JsonNode fix = payload.lastKnownLocation();
+        // Serialize the full fix JSON to a string so JdbcTemplate binds via setString —
+        // MariaDB accepts a JSON scalar that way. If the emitter didn't carry the fix
+        // (transitional path), skip the update rather than write null and lose history.
+        if (fix == null || fix.isNull()) {
+            log.debug("location.user.recorded for session {} has no fix payload — skipping update",
+                    payload.sessionId());
+            return;
+        }
+        String fixJson = fix.toString();
         try {
             int updated = jdbc.update(
-                    "UPDATE user_sessions SET location_update_timestamp = ?, updated_date = NOW() " +
+                    "UPDATE user_sessions SET last_known_location = ?, updated_date = NOW() " +
                             "WHERE id = ? AND deleted_at IS NULL",
-                    payload.recordedAt(), payload.sessionId());
+                    fixJson, payload.sessionId());
             if (updated == 0) {
-                log.debug("location.user.recorded: session {} not found / inactive — no stamp update",
+                log.debug("location.user.recorded: session {} not found / inactive — no update",
                         payload.sessionId());
             }
         } catch (Exception ex) {
             // Lowest-priority listener — never surface to callers.
-            log.warn("failed to stamp location_update_timestamp on session {}: {}",
+            log.warn("failed to stamp last_known_location on session {}: {}",
                     payload.sessionId(), ex.getMessage());
         }
     }
