@@ -187,18 +187,21 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         Map<String, Object> extraClaims = buildAuthClaimsFromSession(session);
         String newAccess = UtilJwt.generate(session.getId(), session.getUserId(),
                 session.getSessionSecret(), ttlSec, extraClaims);
-        String newRefresh = UUID.randomUUID().toString();
+        // Keep the refresh token stable across refreshes — the mobile stores it once at login
+        // and reuses it until the session is logged out or archived by the scheduler. Only the
+        // access token (and its claims) rotates here.
+        String refreshToken = request.refreshToken();
 
         sessionService.patch(ctx, session.getId(), Map.of(
                 "sessionTokens", Map.of(
                         "type", props.getTokenType(),
                         "accessToken", newAccess,
-                        "refreshToken", newRefresh,
+                        "refreshToken", refreshToken,
                         "expiresInSec", ttlSec
                 )
         ));
 
-        return new RefreshResponse(props.getTokenType(), newAccess, newRefresh, ttlSec);
+        return new RefreshResponse(props.getTokenType(), newAccess, refreshToken, ttlSec);
     }
 
     @Override
