@@ -92,6 +92,12 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 # Non-root user.
 RUN groupadd -r app && useradd -r -g app -m -d /home/app -s /bin/sh app
 
+# Pre-create the filemanager storage dir with app:app ownership so the named volume
+# (declared in docker-compose.yml) inherits the right owner on first mount — without
+# this the fresh volume comes up root:root 755 and the app can't write to it.
+RUN mkdir -p /var/lib/parkingmanager/files/_tmp \
+    && chown -R app:app /var/lib/parkingmanager
+
 WORKDIR /opt/app
 USER app
 
