@@ -1820,7 +1820,6 @@ X-Device-Id: <device>
 Content-Type: multipart/form-data; boundary=...
 
 file=<the-file-bytes>
-labels={"appName":"MISIC_CONDUCTOR","versionCode":35}       (optional JSON string)
 ```
 
 Query params:
@@ -1828,7 +1827,9 @@ Query params:
 | name | required | notes |
 |---|---|---|
 | `visibility` | no | `PUBLIC` / `PRIVATE`. Default `PRIVATE`. |
-| `labels` | no | JSON object/array, free-form tags used by ops (and later for filtering). |
+
+Labels aren't set here — a JSON blob doesn't belong in a query string. After the upload lands,
+call the PATCH endpoint (§13.4) with `{ "labels": { … } }`.
 
 Multipart parts:
 
@@ -1941,13 +1942,20 @@ long as any non-deleted row references them.
 
 ```
 # 1) Upload (ops conductor / admin login)
-curl -X POST 'https://api-misic.galaxygroup.biz/parkingManager/api/v1/files?visibility=PUBLIC&labels=%7B%22appName%22%3A%22MISIC_CONDUCTOR%22%2C%22versionCode%22%3A35%7D' \
+curl -X POST 'https://api-misic.galaxygroup.biz/parkingManager/api/v1/files?visibility=PUBLIC' \
   -H "Authorization: Bearer $TOKEN" \
   -H "X-Device-Id: $DEVICE" \
   -F "file=@./misic_conductor-1.35.0.apk"
 # → { "data": { "id": "7d7a…", "downloadUrl": "/api/v1/files/7d7a…/content" } }
 
-# 2) Wire the release to point at the file
+# 2) (optional) Tag the file with labels for ops search
+curl -X PATCH "https://api-misic.galaxygroup.biz/parkingManager/api/v1/files/7d7a…" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Device-Id: $DEVICE" \
+  -H "Content-Type: application/json" \
+  -d '{"labels":{"appName":"MISIC_CONDUCTOR","versionCode":35,"channel":"prod"}}'
+
+# 3) Wire the release to point at the file
 INSERT INTO app_releases (id, app_name, package_name, country_code, version_code,
                           version_name, download_url, force_update, released_at,
                           enabled, created_by, created_date)
@@ -1955,7 +1963,7 @@ VALUES (UUID(), 'MISIC_CONDUCTOR', 'com.misic.conductor', 'rw', 35, '1.35.0',
         'https://api-misic.galaxygroup.biz/parkingManager/api/v1/files/7d7a…/content',
         FALSE, NOW(), TRUE, 'system', NOW());
 
-# 3) Mobile sees the release via GET /application/checkUpdate (§12) and downloads
+# 4) Mobile sees the release via GET /application/checkUpdate (§12) and downloads
 #    directly (no auth, Range-aware, resumable).
 ```
 

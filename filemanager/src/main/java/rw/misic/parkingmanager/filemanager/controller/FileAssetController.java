@@ -31,11 +31,9 @@ import rw.misic.parkingmanager.filemanager.service.common.FileAssetService;
 import rw.misic.parkingmanager.filemanager.service.common.FileStorageService;
 import rw.misic.parkingmanager.identity.security.RequiresValidToken;
 import rw.misic.parkingmanager.identity.security.TokenValidationInterceptor;
-import rw.misic.parkingmanager.utilities.UtilSerializer;
 import rw.misic.parkingmanager.utilities.api.ApiResponse;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
 import rw.misic.parkingmanager.utilities.query.PageResponse;
-import tools.jackson.databind.JsonNode;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -53,20 +51,18 @@ public class FileAssetController {
         this.storage = storage;
     }
 
-    @Operation(summary = "Upload a file (multipart). Returns metadata including the new id.")
+    @Operation(summary = "Upload a file (multipart). Returns metadata including the new id.",
+            description = "Set labels via PATCH after the upload — a JSON blob doesn't belong in " +
+                    "a query string.")
     @RequiresValidToken
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<FileAssetDto> upload(
             @RequestPart("file") MultipartFile file,
             @RequestParam(value = "visibility", required = false) FileVisibility visibility,
-            @RequestParam(value = "labels", required = false) String labelsJson,
             HttpServletRequest http
     ) {
         String sid = (String) http.getAttribute(TokenValidationInterceptor.ATTR_SESSION_ID);
-        JsonNode labels = (labelsJson == null || labelsJson.isBlank())
-                ? null
-                : UtilSerializer.toJsonNode(UtilSerializer.fromJsonString(labelsJson, Object.class));
-        return ApiResponse.ok(service.upload(sid, file, visibility, labels), "uploaded");
+        return ApiResponse.ok(service.upload(sid, file, visibility, null), "uploaded");
     }
 
     @Operation(summary = "Get file metadata (no bytes).")
