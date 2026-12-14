@@ -1805,9 +1805,18 @@ uploads the APK once, picks up the returned id, and the marketplace release row'
 - **sha256 dedup** — identical bytes reuse the same on-disk file; each upload still gets its
   own metadata row (own owner / visibility / labels). The response carries `sha256` so you
   can detect "I just re-uploaded the same thing".
-- **virus scan** — plug-and-play ClamAV. When off, uploads land `scanStatus:"SKIPPED"` and
-  are immediately readable. When on, uploads land `PENDING` and the content endpoint
-  returns `423 Locked` until the async scan flips to `CLEAN` (or `INFECTED` → `403`).
+- **async post-upload analysis** — the POST response returns as soon as the bytes are on
+  disk + dedup + the metadata row is persisted. A background worker then runs Tika MIME
+  sniff + allow-mime check + optional virus scan and flips `scanStatus`:
+  - `PENDING` → `CLEAN` when all checks pass (readable).
+  - `PENDING` → `REJECTED` when declared or detected MIME isn't in the server's allow-list.
+    Bytes are dropped if no dedup reference remains.
+  - `PENDING` → `INFECTED` on a positive virus-scan hit.
+  - `PENDING` → `FAILED` on a scanner / parse error (treated as still-pending for downloads).
+
+  Downloads return `423 Locked` while `PENDING`, `403` on `REJECTED` / `INFECTED`.
+- **virus scan** — plug-and-play ClamAV (part of the pipeline above). Off by default; when on
+  it slots in between allow-mime and the final verdict.
 
 ### 13.2 `POST /api/v1/files` — upload
 
@@ -1854,7 +1863,7 @@ Multipart parts:
     "ownerUserId":   "551",
     "visibility":    "PUBLIC",
     "labels":        { "appName":"MISIC_CONDUCTOR", "versionCode":35 },
-    "scanStatus":    "SKIPPED",
+    "scanStatus":    "PENDING",
     "downloadUrl":   "/api/v1/files/7d7a…/content",
     "createdDate":   "2026-12-14 10:12:11",
     "updatedDate":   "2026-12-14 10:12:11"
@@ -1919,12 +1928,14 @@ client reuses the same URL and keeps the `ETag` to detect content changes.
 
 **Blocked states**
 
-| HTTP | when |
-|---:|---|
-| 403 | matrix denied the caller, or `scanStatus == INFECTED` |
-| 404 | not found or already soft-deleted |
-| 423 | `scanStatus == PENDING` / `FAILED` — scanner is still checking. Retry after a few seconds. |
-| 416 | Range header malformed / out of bounds |
+| HTTP | code | when |
+|---:|---|---|
+| 403 | `FILE_READ_FORBIDDEN` | the access matrix denied the caller |
+| 403 | `FILE_INFECTED` | `scanStatus == INFECTED` |
+| 403 | `FILE_REJECTED` | `scanStatus == REJECTED` (allow-mime failed on the async check) |
+| 404 | `NOT_FOUND` | not found or already soft-deleted |
+| 423 | `FILE_ANALYSIS_IN_PROGRESS` | `scanStatus == PENDING` / `FAILED` — background analysis still running. Retry after a few seconds. |
+| 416 | — | Range header malformed / out of bounds |
 
 ### 13.6 `POST /api/v1/files/filter`
 

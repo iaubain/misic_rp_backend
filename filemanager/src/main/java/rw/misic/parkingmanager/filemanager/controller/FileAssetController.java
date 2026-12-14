@@ -2,15 +2,14 @@ package rw.misic.parkingmanager.filemanager.controller;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.core.io.FileSystemResource;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.ResourceRegion;
+import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpRange;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -35,13 +34,20 @@ import rw.misic.parkingmanager.utilities.api.ApiResponse;
 import rw.misic.parkingmanager.utilities.query.FilterRequest;
 import rw.misic.parkingmanager.utilities.query.PageResponse;
 
+import java.io.IOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.channels.WritableByteChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
+import java.nio.file.StandardOpenOption;
 
 @RestController
 @RequestMapping("/api/v1/files")
 @Tag(name = "FileManager", description = "Generic file upload/download with Tika MIME sniff + sha256 dedup")
 public class FileAssetController {
+
+    private static final Logger log = LoggerFactory.getLogger(FileAssetController.class);
 
     private final FileAssetService service;
     private final FileStorageService storage;
@@ -107,47 +113,100 @@ public class FileAssetController {
     }
 
     /**
-     * Stream the bytes back. PUBLIC files skip auth; PRIVATE goes through the matrix. Range
-     * requests come back as 206 with a single ResourceRegion. Rely on
-     * {@link FileSystemResource} + Tomcat's default streaming so we don't materialise the file
-     * in memory — the heap stays flat for 100MB APK downloads.
+     * Stream the bytes back. PUBLIC files skip auth; PRIVATE goes through the matrix.
+     *
+     * <p>Writes directly to the servlet {@link ServletOutputStream} via
+     * {@link FileChannel#transferTo}. On Linux + Tomcat this lands as a {@code sendfile(2)}
+     * syscall — true zero-copy, no intermediate buffer. Spring Boot 4 stopped auto-registering
+     * {@code ResourceRegionHttpMessageConverter} so the previous approach crashed
+     * ({@code HttpMessageNotWritableException}); doing Range handling by hand is both smaller
+     * and faster anyway.
      */
     @Operation(summary = "Download the bytes. Range-aware; attachment disposition; detected MIME.")
     @GetMapping("/{id}/content")
-    public ResponseEntity<Object> content(
+    public void content(
             @PathVariable String id,
             @RequestHeader(value = "Range", required = false) String rangeHeader,
-            HttpServletRequest http
-    ) {
+            HttpServletRequest http,
+            HttpServletResponse response
+    ) throws IOException {
         String sid = (String) http.getAttribute(TokenValidationInterceptor.ATTR_SESSION_ID);
         FileAsset asset = service.requireReadable(sid, id);
         Path path = storage.resolve(asset.getStorageUri());
-        FileSystemResource resource = new FileSystemResource(path);
+        long total = Files.size(path);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(asset.getMimeDetected()));
-        headers.set(HttpHeaders.CONTENT_DISPOSITION,
+        response.setHeader(HttpHeaders.CONTENT_TYPE, asset.getMimeDetected());
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
                 "attachment; filename=\"" + asset.getId() + "." + asset.getExtension() + "\"");
-        headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.setETag("\"" + asset.getSha256() + "\"");
+        response.setHeader(HttpHeaders.ACCEPT_RANGES, "bytes");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader(HttpHeaders.ETAG, "\"" + asset.getSha256() + "\"");
 
-        if (rangeHeader == null || rangeHeader.isBlank()) {
-            headers.setContentLength(asset.getSizeBytes());
-            return ResponseEntity.ok().headers(headers).body((Object) resource);
+        Range range = parseRange(rangeHeader, total);
+        if (range == null) {
+            // Malformed / out-of-bounds Range.
+            response.setHeader(HttpHeaders.CONTENT_RANGE, "bytes */" + total);
+            response.setStatus(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE.value());
+            return;
         }
 
-        List<HttpRange> ranges;
-        try {
-            ranges = HttpRange.parseRanges(rangeHeader);
-        } catch (IllegalArgumentException ex) {
-            return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-                    .headers(headers).build();
+        long length = range.end - range.start + 1;
+        response.setHeader(HttpHeaders.CONTENT_LENGTH, Long.toString(length));
+        if (range.partial) {
+            response.setHeader(HttpHeaders.CONTENT_RANGE,
+                    "bytes " + range.start + "-" + range.end + "/" + total);
+            response.setStatus(HttpStatus.PARTIAL_CONTENT.value());
+        } else {
+            response.setStatus(HttpStatus.OK.value());
         }
-        List<ResourceRegion> regions = ranges.stream()
-                .map(r -> r.toResourceRegion(resource))
-                .toList();
-        Object body = regions.size() == 1 ? regions.get(0) : regions;
-        return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT).headers(headers).body(body);
+
+        try (FileChannel in = FileChannel.open(path, StandardOpenOption.READ);
+             WritableByteChannel out = Channels.newChannel(response.getOutputStream())) {
+            long transferred = 0;
+            while (transferred < length) {
+                long n = in.transferTo(range.start + transferred, length - transferred, out);
+                if (n <= 0) break;
+                transferred += n;
+            }
+        } catch (IOException ex) {
+            // Client aborted (closed socket mid-transfer) — very common on resumable downloads.
+            // Log quietly; can't write an error body now, the headers already went out.
+            log.debug("download of {} aborted after transfer start: {}", asset.getId(), ex.getMessage());
+        }
     }
+
+    /** Null = malformed / unsatisfiable range; respond 416. */
+    private static Range parseRange(String header, long total) {
+        if (header == null || header.isBlank()) {
+            return new Range(0, total - 1, total, false);
+        }
+        if (!header.startsWith("bytes=")) return null;
+        String spec = header.substring(6).trim();
+        // Only honour the first range (multi-range is rare and complicates sendfile).
+        int comma = spec.indexOf(',');
+        if (comma > 0) spec = spec.substring(0, comma).trim();
+        int dash = spec.indexOf('-');
+        if (dash < 0) return null;
+        try {
+            String startS = spec.substring(0, dash).trim();
+            String endS   = spec.substring(dash + 1).trim();
+            long start, end;
+            if (startS.isEmpty()) {
+                // Suffix form: "bytes=-N" → last N bytes
+                long n = Long.parseLong(endS);
+                if (n <= 0) return null;
+                start = Math.max(0, total - n);
+                end = total - 1;
+            } else {
+                start = Long.parseLong(startS);
+                end = endS.isEmpty() ? total - 1 : Long.parseLong(endS);
+            }
+            if (start < 0 || end >= total || start > end) return null;
+            return new Range(start, end, total, true);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private record Range(long start, long end, long total, boolean partial) {}
 }

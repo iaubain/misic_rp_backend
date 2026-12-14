@@ -15,7 +15,6 @@ import rw.misic.parkingmanager.filemanager.models.database.parking_manager.FileA
 import rw.misic.parkingmanager.filemanager.repository.read.parking_manager.FileAssetReadRepository;
 import rw.misic.parkingmanager.filemanager.repository.write.parking_manager.FileAssetWriteRepository;
 import rw.misic.parkingmanager.filemanager.service.event.FileUploadedEvent;
-import rw.misic.parkingmanager.filemanager.service.sanitize.VirusScanner;
 import rw.misic.parkingmanager.identity_util.IdentityUtil;
 import rw.misic.parkingmanager.identity_util.SessionLite;
 import rw.misic.parkingmanager.utilities.UtilIdGenerator;
@@ -41,7 +40,6 @@ public class FileAssetServiceImpl implements FileAssetService {
     private final UploadGate uploadGate;
     private final AccessMatrixResolver access;
     private final IdentityUtil identity;
-    private final VirusScanner scanner;
     private final ApplicationEventPublisher events;
     private final FileManagerProperties props;
 
@@ -51,7 +49,6 @@ public class FileAssetServiceImpl implements FileAssetService {
                                 UploadGate uploadGate,
                                 AccessMatrixResolver access,
                                 IdentityUtil identity,
-                                VirusScanner scanner,
                                 ApplicationEventPublisher events,
                                 FileManagerProperties props) {
         this.readRepo = readRepo;
@@ -60,7 +57,6 @@ public class FileAssetServiceImpl implements FileAssetService {
         this.uploadGate = uploadGate;
         this.access = access;
         this.identity = identity;
-        this.scanner = scanner;
         this.events = events;
         this.props = props;
     }
@@ -75,51 +71,64 @@ public class FileAssetServiceImpl implements FileAssetService {
         uploadGate.acquire(session.userId());
         FileStorageService.Spool spool = null;
         try {
-            // Spool + digest in one pass.
+            // Spool + digest in one pass. This is the unavoidable sync cost — we have to
+            // receive the body before we can hand back an id.
             spool = storage.spoolToTemp(openStream(file), file.getSize());
 
             // Dedup — if the same sha256 is already on disk, reuse its storage_uri and drop the
             // temp. New metadata row per upload keeps owner / visibility / labels independent.
+            // Inherit the dedup target's mime_detected + scan_status so the new row is usable
+            // immediately (bytes were already analysed on the first upload).
             Optional<FileAsset> existing = props.isDedupEnabled()
                     ? readRepo.findFirstLiveBySha256(spool.sha256())
                     : Optional.empty();
 
             String storageUri;
             String mimeDetected;
+            String extension;
+            FileScanStatus initialStatus;
             if (existing.isPresent()) {
                 FileAsset ref = existing.get();
                 storageUri = ref.getStorageUri();
                 mimeDetected = ref.getMimeDetected();
+                extension = ref.getExtension();
+                initialStatus = ref.getScanStatus() == null ? FileScanStatus.PENDING : ref.getScanStatus();
                 storage.tryDelete(spool.temp());
             } else {
-                mimeDetected = storage.detectMime(spool.temp(), file.getOriginalFilename(),
-                        file.getContentType());
-                enforceAllowMimes(file.getContentType(), mimeDetected);
+                // New bytes — write them now, defer Tika + allow-mime + virus scan to the
+                // async listener so this handler frees the servlet thread as soon as the
+                // response is written. mimeDetected / extension are best-effort placeholders
+                // from the client-declared values; the listener overwrites with Tika truth.
                 String id = UtilIdGenerator.generateUUID();
                 storageUri = storage.finaliseTo(spool.temp(), id);
+                mimeDetected = file.getContentType() == null ? "application/octet-stream"
+                        : file.getContentType();
+                extension = storage.extensionFor(mimeDetected, file.getOriginalFilename());
+                initialStatus = FileScanStatus.PENDING;
             }
 
             FileAsset row = new FileAsset();
             row.setOriginalName(saneName(file.getOriginalFilename()));
             row.setMimeDeclared(file.getContentType());
             row.setMimeDetected(mimeDetected);
-            row.setExtension(storage.extensionFor(mimeDetected, file.getOriginalFilename()));
+            row.setExtension(extension);
             row.setSizeBytes(spool.size());
             row.setSha256(spool.sha256());
             row.setStorageUri(storageUri);
             row.setOwnerUserId(session.userId());
             row.setVisibility(visibility == null ? FileVisibility.PRIVATE : visibility);
             row.setLabels(labels);
-            row.setScanStatus(scanner.verdict() == VirusScanner.Verdict.ACTIVE
-                    ? FileScanStatus.PENDING : FileScanStatus.SKIPPED);
+            row.setScanStatus(initialStatus);
             FileAsset saved = writeRepo.save(row);
 
             if (saved.getScanStatus() == FileScanStatus.PENDING) {
+                // Fire for both dedup-miss and dedup-hit-still-pending cases; the listener
+                // no-ops on anything already terminal.
                 events.publishEvent(new FileUploadedEvent(saved.getId()));
             }
-            log.info("file {} uploaded by userId={} (sha256={}, size={}, dedup={})",
+            log.info("file {} uploaded by userId={} (sha256={}, size={}, dedup={}, status={})",
                     saved.getId(), session.userId(), saved.getSha256(),
-                    saved.getSizeBytes(), existing.isPresent());
+                    saved.getSizeBytes(), existing.isPresent(), saved.getScanStatus());
             return FileAssetDto.from(saved);
         } finally {
             if (spool != null && spool.temp() != null) storage.tryDelete(spool.temp());
@@ -192,15 +201,20 @@ public class FileAssetServiceImpl implements FileAssetService {
     public FileAsset requireReadable(String sessionId, String id) {
         FileAsset asset = requireById(id);
         requireReadAccess(sessionId, asset);
-        if (asset.getScanStatus() == FileScanStatus.INFECTED) {
+        FileScanStatus st = asset.getScanStatus();
+        if (st == FileScanStatus.INFECTED) {
             throw new ApplicationException(403, "FILE_INFECTED",
                     "file " + id + " failed virus scan");
         }
-        if (asset.getScanStatus() == FileScanStatus.PENDING
-                || asset.getScanStatus() == FileScanStatus.FAILED) {
-            throw new ApplicationException(423, "FILE_SCAN_IN_PROGRESS",
-                    "file " + id + " is still being scanned; try again shortly");
+        if (st == FileScanStatus.REJECTED) {
+            throw new ApplicationException(403, "FILE_REJECTED",
+                    "file " + id + " did not pass post-upload analysis");
         }
+        if (st == FileScanStatus.PENDING || st == FileScanStatus.FAILED) {
+            throw new ApplicationException(423, "FILE_ANALYSIS_IN_PROGRESS",
+                    "file " + id + " is still being analysed; try again shortly");
+        }
+        // CLEAN and legacy SKIPPED fall through as readable.
         return asset;
     }
 
@@ -241,19 +255,6 @@ public class FileAssetServiceImpl implements FileAssetService {
         if (file.getSize() > props.getMaxSizeBytes()) {
             throw new ApplicationException(413, "FILE_TOO_LARGE",
                     "file exceeds max " + props.getMaxSizeBytes() + " bytes");
-        }
-    }
-
-    private void enforceAllowMimes(String declared, String detected) {
-        java.util.List<String> allow = props.getAllowMimes();
-        if (allow == null || allow.isEmpty()) return;
-        if (declared != null && !declared.isBlank() && !allow.contains(declared.toLowerCase())) {
-            throw ApplicationException.badRequest("FILE_MIME_DECLARED_NOT_ALLOWED",
-                    "declared Content-Type '" + declared + "' is not allowed");
-        }
-        if (detected != null && !allow.contains(detected.toLowerCase())) {
-            throw ApplicationException.badRequest("FILE_MIME_DETECTED_NOT_ALLOWED",
-                    "detected MIME '" + detected + "' is not allowed");
         }
     }
 
