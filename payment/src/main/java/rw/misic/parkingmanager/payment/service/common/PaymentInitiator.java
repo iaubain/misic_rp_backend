@@ -326,7 +326,37 @@ public class PaymentInitiator {
         ParkingLog pl = parkingLogRepo.findById(parkingLogId).orElseThrow(() ->
                 ApplicationException.badRequest("PAYMENT_PARKING_LOG_UNKNOWN",
                         "parking log " + parkingLogId + " not found"));
-        BigDecimal payable = pl.getPayableAmount();
+
+        // The row's existingBalance defaults to 0 until the async misic-get-vehicle-debt
+        // listener populates it. If the mobile pays before that lands (very common on a
+        // fresh park-in) or the async fetch failed silently, payableAmount is charges-only
+        // and clearing an actual upstream debt gets wrongly rejected. Fall back to a sync
+        // dues lookup in that window so the computed payable reflects reality. Signed-
+        // balance convention matches enforceAgainstUpstreamDues: negative = debt owed.
+        BigDecimal effectiveBalance = pl.getExistingBalance() == null
+                ? BigDecimal.ZERO : pl.getExistingBalance();
+        if (pl.getBalanceFetchedAt() == null && pl.getVehicleNumberPlate() != null
+                && !pl.getVehicleNumberPlate().isBlank()) {
+            BalanceCheckResponse res;
+            try {
+                res = balanceCheckService.check(BalanceCheckType.VEHICLE, pl.getVehicleNumberPlate());
+            } catch (ApplicationException ex) {
+                log.warn("payment cap: sync dues lookup for log {} plate {} failed: {} — refusing",
+                        parkingLogId, pl.getVehicleNumberPlate(), ex.getCode());
+                throw ApplicationException.conflict("PAYMENT_DUES_UNAVAILABLE",
+                        "cannot verify vehicle dues right now; try again shortly");
+            }
+            if (res != null && res.balance() != null) {
+                effectiveBalance = res.balance();
+                log.info("payment cap: sync dues for log {} plate {} -> {} (async hadn't landed)",
+                        parkingLogId, pl.getVehicleNumberPlate(), effectiveBalance);
+            }
+        }
+
+        BigDecimal charges = pl.getParkingCharges() == null ? BigDecimal.ZERO : pl.getParkingCharges();
+        BigDecimal payable = charges.subtract(effectiveBalance);
+        if (payable.signum() < 0) payable = BigDecimal.ZERO;
+
         if (payable.signum() == 0) {
             throw ApplicationException.badRequest("PAYMENT_OVERPAYMENT_NOT_ALLOWED",
                     "parking log " + parkingLogId + " has nothing left to pay; prepayment is disabled");
