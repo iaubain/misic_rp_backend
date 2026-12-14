@@ -1320,6 +1320,12 @@ uses it as the upstream correlation id.
   per-user concurrency gate (4 max), plug-and-play ClamAV. First real
   consumer is APK hosting for marketplace — upload once, drop the
   returned `downloadUrl` into the release row. Max 100MB per file.
+- **Mobile settings (§14)** — new
+  `GET /api/v1/utilities/mobileSettings` returns the subset of server
+  config the mobile needs to coordinate: access/refresh TTLs,
+  inspection auto-close interval, location probe staleness + cadence
+  defaults, payment poll cadence, filemanager upload limits + allowed
+  MIMEs. Fetch on launch, cache for the session.
 
 ---
 
@@ -1963,3 +1969,95 @@ VALUES (UUID(), 'MISIC_CONDUCTOR', 'com.misic.conductor', 'rw', 35, '1.35.0',
 | Soft-delete retention | **30 days** | `FILEMANAGER_GC_RETENTION_MS` (ms) |
 | GC cadence | daily 03:00 Kigali | `FILEMANAGER_GC_CRON` |
 | Allow-list MIMEs | APK, PDF, common images, zip, octet-stream, text | `filemanager.allow-mimes` |
+
+---
+
+## 14. Mobile settings — coordination knobs
+
+Server-side configuration that changes how the mobile should behave. Fetch on launch, cache
+for the session. Public endpoint (no auth) — these are coordination hints, not secrets.
+
+### 14.1 `GET /api/v1/utilities/mobileSettings`
+
+Returns the current server-side knobs that matter to the client. Everything else (cron cadences,
+scanner wiring, retry queues, DB tuning) stays internal — this endpoint intentionally skips
+all of that.
+
+**Response — 200**
+
+```json
+{
+  "success": true,
+  "data": {
+    "auth": {
+      "accessTokenTtlMinutes": 30,
+      "refreshTokenTtlMinutes": 43200
+    },
+    "inspection": {
+      "intervalMinutes": 30,
+      "dueMinutes": 5,
+      "verificationTimeoutMinutes": 1
+    },
+    "location": {
+      "maxFixesPerBatch": 50,
+      "probeStaleMinutes": 60,
+      "shiftBackground": { "periodSeconds": 150, "minMoveMeters": 20, "maxSilenceMinutes": 5 },
+      "dispatchActive":  { "periodSeconds": 60,  "minMoveMeters": 0,  "maxSilenceMinutes": 2 }
+    },
+    "payment": {
+      "statusCheckEverySeconds": 30,
+      "reconEveryMillis": 12000
+    },
+    "filemanager": {
+      "maxUploadBytes": 104857600,
+      "maxConcurrentUploadsPerUser": 4,
+      "allowMimes": [
+        "application/vnd.android.package-archive",
+        "application/pdf",
+        "image/jpeg", "image/png", "image/webp", "image/gif",
+        "text/plain", "application/zip", "application/octet-stream"
+      ]
+    },
+    "generatedAt": "2026-12-14 17:30:00"
+  }
+}
+```
+
+### 14.2 What to do with each field
+
+| block | field | mobile uses it for |
+|---|---|---|
+| **auth** | `accessTokenTtlMinutes` | Schedule a silent `/refresh` at ~`0.8 × ttl`. |
+| **auth** | `refreshTokenTtlMinutes` | Max idle before the refresh token itself expires — plan the forced re-login prompt. |
+| **inspection** | `intervalMinutes` | Window the conductor has to answer `/respond` before the server auto-closes the inspection. Show a visible countdown + a last-chance nudge ~30s before expiry. |
+| **inspection** | `dueMinutes` | Lead time between park-in and the first inspection prompt. Lets the UI say "next check in N min" without a probe. |
+| **inspection** | `verificationTimeoutMinutes` | How long a `VERIFICATION_REQUIRED` log stays in limbo before the server promotes/demotes. Drives the "pending verification" screen's timer. |
+| **location** | `maxFixesPerBatch` | Cap for `/location/batch` flushes — split bigger offline buffers into multiple calls. |
+| **location** | `probeStaleMinutes` | If the device goes silent this long, the server will send a `LOCATION_PROBE` push. Mobile can self-nudge just before this to avoid the FCM round-trip. |
+| **location** | `shiftBackground.periodSeconds` | Default cadence when on-shift but not actively dispatched. The per-response `cadence` block overrides this on a per-session basis; use the settings value only before any `/location` call lands. |
+| **location** | `shiftBackground.minMoveMeters` | Distance gate — skip a post if the device hasn't moved at least this far since the last fix. |
+| **location** | `shiftBackground.maxSilenceMinutes` | Upper bound on no-post intervals even when distance gating keeps firing. Post once past this even without movement. |
+| **location** | `dispatchActive.*` | Same three fields, tighter cadence for the "live map" mode. |
+| **payment** | `statusCheckEverySeconds` | Expected poll cadence the server uses on `PENDING_UPSTREAM` rows — hint for "when to refresh a pending payment on screen". |
+| **payment** | `reconEveryMillis` | Cadence of the bulk-recon loop that promotes MoMo pending → success. Set the client's auto-refresh of the receipt screen slightly looser than this. |
+| **filemanager** | `maxUploadBytes` | Pre-validate size before starting a multipart POST so the user sees "too large" without wasting bytes on the wire. |
+| **filemanager** | `maxConcurrentUploadsPerUser` | Don't spawn more than this many parallel upload workers — the server will 429 on the extras. |
+| **filemanager** | `allowMimes` | Pre-filter the file picker to allowed types so users can't pick a file that would be rejected server-side. |
+
+### 14.3 Cadence — fetch + cache
+
+- **When**: once on cold launch; refresh periodically (once per day is plenty).
+- **Where to cache**: in-memory + persistent (SharedPreferences / DB) — a stale copy is strictly better than zero on a flaky network.
+- **Staleness**: the response carries `generatedAt` so you can detect staleness vs expected age.
+- **Fallback**: if the call fails on cold launch, use the last cached copy; if there's no cache, fall back to compile-time defaults baked into the app and keep trying in the background.
+
+### 14.4 What this endpoint does NOT return
+
+- Cron schedules / scheduler delays for server-only jobs (archive, GC, probe tick).
+- Retry queue limits / batch sizes.
+- Scanner wiring (ClamAV host, timeouts).
+- Database / pool tuning.
+- Admin-only matrix rules (filemanager access).
+- Feature flags that operators toggle out-of-band.
+
+If something you need is missing from here, it's on purpose — ask ops.
