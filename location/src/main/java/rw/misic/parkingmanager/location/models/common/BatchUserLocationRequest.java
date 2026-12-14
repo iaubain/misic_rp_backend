@@ -26,7 +26,6 @@ public record BatchUserLocationRequest(
         @NotNull(message = "fixes is required")
         @NotEmpty(message = "fixes must contain at least one entry")
         @Size(max = 50, message = "fixes exceeds the maximum batch size")
-        @Valid
-        List<LocationFix> fixes
+        List<@Valid LocationFix> fixes
 ) {
 }
