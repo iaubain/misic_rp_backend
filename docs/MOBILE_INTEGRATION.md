@@ -1315,6 +1315,11 @@ uses it as the upstream correlation id.
   `"true"`/`"false"`), `download_url`. Mobile reacts by downloading in
   the background and opening the update screen on completion. See §12.8
   for the unified mobile update manager pattern.
+- **Filemanager (§13)** — generic file upload / download with sha256
+  dedup, Tika MIME sniff, Range-aware download, soft-delete + daily GC,
+  per-user concurrency gate (4 max), plug-and-play ClamAV. First real
+  consumer is APK hosting for marketplace — upload once, drop the
+  returned `downloadUrl` into the release row. Max 100MB per file.
 
 ---
 
@@ -1774,3 +1779,187 @@ Operators publish and toggle releases via:
 - `POST /application/release/filter` — list / page.
 
 Mobile clients do **not** call these endpoints.
+
+---
+
+## 13. Filemanager — generic file store
+
+Generic upload / download surface. First consumer is **APK hosting for marketplace**: ops
+uploads the APK once, picks up the returned id, and the marketplace release row's
+`downloadUrl` points at the content endpoint.
+
+### 13.1 Semantics
+
+- **id** — opaque UUID returned on upload. Stable; use it to GET metadata, PATCH metadata,
+  or in the `downloadUrl` the backend hands you back.
+- **visibility** — `PUBLIC` or `PRIVATE`. Default is `PRIVATE`.
+- **access matrix** — configured server-side as a role → (public? own? any-private?) table.
+  Today: unauthenticated callers may only read `PUBLIC`; role 4 (conductor) reads `PUBLIC`
+  + files they uploaded; role 1 (admin, placeholder) reads everything.
+- **sha256 dedup** — identical bytes reuse the same on-disk file; each upload still gets its
+  own metadata row (own owner / visibility / labels). The response carries `sha256` so you
+  can detect "I just re-uploaded the same thing".
+- **virus scan** — plug-and-play ClamAV. When off, uploads land `scanStatus:"SKIPPED"` and
+  are immediately readable. When on, uploads land `PENDING` and the content endpoint
+  returns `423 Locked` until the async scan flips to `CLEAN` (or `INFECTED` → `403`).
+
+### 13.2 `POST /api/v1/files` — upload
+
+Multipart. Requires a valid session.
+
+```
+POST /api/v1/files?visibility=PRIVATE
+Authorization: Bearer <access>
+X-Device-Id: <device>
+Content-Type: multipart/form-data; boundary=...
+
+file=<the-file-bytes>
+labels={"appName":"MISIC_CONDUCTOR","versionCode":35}       (optional JSON string)
+```
+
+Query params:
+
+| name | required | notes |
+|---|---|---|
+| `visibility` | no | `PUBLIC` / `PRIVATE`. Default `PRIVATE`. |
+| `labels` | no | JSON object/array, free-form tags used by ops (and later for filtering). |
+
+Multipart parts:
+
+| name | required | notes |
+|---|---|---|
+| `file` | yes | the actual bytes. Max 100MB. |
+
+**Response — 200**
+
+```json
+{
+  "success": true,
+  "message": "uploaded",
+  "data": {
+    "id":            "7d7a…",
+    "originalName":  "misic_conductor-1.35.0.apk",
+    "mimeDeclared":  "application/octet-stream",
+    "mimeDetected":  "application/vnd.android.package-archive",
+    "extension":     "apk",
+    "sizeBytes":     42315212,
+    "sha256":        "f1…9c",
+    "ownerUserId":   "551",
+    "visibility":    "PUBLIC",
+    "labels":        { "appName":"MISIC_CONDUCTOR", "versionCode":35 },
+    "scanStatus":    "SKIPPED",
+    "downloadUrl":   "/api/v1/files/7d7a…/content",
+    "createdDate":   "2026-12-14 10:12:11",
+    "updatedDate":   "2026-12-14 10:12:11"
+  }
+}
+```
+
+**Errors**
+
+| HTTP | code | cause |
+|---:|---|---|
+| 400 | `FILE_EMPTY` | missing or zero-byte part |
+| 400 | `FILE_MIME_DECLARED_NOT_ALLOWED` / `FILE_MIME_DETECTED_NOT_ALLOWED` | declared or sniffed MIME not in the server's allow-list |
+| 413 | `FILE_TOO_LARGE` | exceeds 100MB cap |
+| 429 | `UPLOAD_CONCURRENCY_EXCEEDED` | this user already has the max 4 in-flight uploads; retry after a slot frees up |
+| 500 | `FILE_SPOOL_FAILED` / `FILE_PERSIST_FAILED` | disk IO error on the server |
+
+### 13.3 `GET /api/v1/files/{id}` — metadata
+
+Returns the same shape as the upload response (no bytes). Public files can be read
+unauthenticated; private files go through the access matrix.
+
+### 13.4 `PATCH /api/v1/files/{id}` — edit metadata
+
+Owner or admin. Body — all fields optional, null means "leave as is":
+
+```json
+{
+  "originalName": "misic_conductor-1.35.0-prod.apk",
+  "visibility":   "PUBLIC",
+  "labels":       { "appName":"MISIC_CONDUCTOR", "versionCode":35, "channel":"prod" }
+}
+```
+
+Other fields are read-only (immutable identity, hash, size, scan status).
+
+### 13.5 `GET /api/v1/files/{id}/content` — download
+
+Public files: no auth needed. Private files: access matrix.
+
+Headers you can rely on:
+
+| header | value |
+|---|---|
+| `Content-Type` | **detected** MIME, not the declared one |
+| `Content-Disposition` | `attachment; filename="<id>.<ext>"` — always `attachment`, never `inline` |
+| `Accept-Ranges` | `bytes` — resume supported |
+| `ETag` | `"<sha256>"` — cache key |
+| `X-Content-Type-Options` | `nosniff` |
+
+**Resume / partial download — HTTP Range**
+
+```
+GET /api/v1/files/7d7a…/content
+Range: bytes=10485760-
+```
+
+Response: `206 Partial Content` with `Content-Range: bytes 10485760-42315211/42315212`.
+
+Mobile download managers use this automatically; pause/resume is "free" as long as the
+client reuses the same URL and keeps the `ETag` to detect content changes.
+
+**Blocked states**
+
+| HTTP | when |
+|---:|---|
+| 403 | matrix denied the caller, or `scanStatus == INFECTED` |
+| 404 | not found or already soft-deleted |
+| 423 | `scanStatus == PENDING` / `FAILED` — scanner is still checking. Retry after a few seconds. |
+| 416 | Range header malformed / out of bounds |
+
+### 13.6 `POST /api/v1/files/filter`
+
+Standard filter envelope (§6). Results are filtered post-query against the access
+matrix — you only see rows you can read. Useful for an admin dashboard; mobile usually
+doesn't need this.
+
+### 13.7 `DELETE /api/v1/files/{id}`
+
+Soft delete — owner or admin. The daily GC cron hard-removes the row + bytes after the
+retention window (30 days by default, configurable). Dedup-safe: bytes stay on disk as
+long as any non-deleted row references them.
+
+### 13.8 Example — ops publishes a new APK
+
+```
+# 1) Upload (ops conductor / admin login)
+curl -X POST 'https://api-misic.galaxygroup.biz/parkingManager/api/v1/files?visibility=PUBLIC&labels=%7B%22appName%22%3A%22MISIC_CONDUCTOR%22%2C%22versionCode%22%3A35%7D' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Device-Id: $DEVICE" \
+  -F "file=@./misic_conductor-1.35.0.apk"
+# → { "data": { "id": "7d7a…", "downloadUrl": "/api/v1/files/7d7a…/content" } }
+
+# 2) Wire the release to point at the file
+INSERT INTO app_releases (id, app_name, package_name, country_code, version_code,
+                          version_name, download_url, force_update, released_at,
+                          enabled, created_by, created_date)
+VALUES (UUID(), 'MISIC_CONDUCTOR', 'com.misic.conductor', 'rw', 35, '1.35.0',
+        'https://api-misic.galaxygroup.biz/parkingManager/api/v1/files/7d7a…/content',
+        FALSE, NOW(), TRUE, 'system', NOW());
+
+# 3) Mobile sees the release via GET /application/checkUpdate (§12) and downloads
+#    directly (no auth, Range-aware, resumable).
+```
+
+### 13.9 Limits + behaviour at a glance
+
+| limit | value | how to change |
+|---|---|---|
+| Max single upload | **100MB** | `FILEMANAGER_MAX_SIZE_BYTES` |
+| Concurrent uploads per user | **4** | `FILEMANAGER_UPLOAD_MAX_CONCURRENT_PER_USER` |
+| Scan mode | always async when ClamAV is on | `FILEMANAGER_SCANNER_ENABLED` |
+| Soft-delete retention | **30 days** | `FILEMANAGER_GC_RETENTION_MS` (ms) |
+| GC cadence | daily 03:00 Kigali | `FILEMANAGER_GC_CRON` |
+| Allow-list MIMEs | APK, PDF, common images, zip, octet-stream, text | `filemanager.allow-mimes` |

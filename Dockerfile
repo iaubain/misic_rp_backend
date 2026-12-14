@@ -40,6 +40,7 @@ COPY payment/pom.xml                  payment/
 COPY location/pom.xml                 location/
 COPY marketplace-util/pom.xml         marketplace-util/
 COPY marketplace/pom.xml              marketplace/
+COPY filemanager/pom.xml              filemanager/
 COPY application/pom.xml              application/
 
 RUN --mount=type=cache,target=/root/.m2 \
@@ -63,6 +64,7 @@ COPY payment/src                  payment/src
 COPY location/src                 location/src
 COPY marketplace-util/src         marketplace-util/src
 COPY marketplace/src              marketplace/src
+COPY filemanager/src              filemanager/src
 COPY application/src              application/src
 
 RUN --mount=type=cache,target=/root/.m2 \

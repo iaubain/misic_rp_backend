@@ -35,6 +35,7 @@
         <module>location</module>
         <module>marketplace-util</module>
         <module>marketplace</module>
+        <module>filemanager</module>
         <module>application</module>
     </modules>
 
@@ -155,6 +156,11 @@
             <dependency>
                 <groupId>rw.misic</groupId>
                 <artifactId>marketplace</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>rw.misic</groupId>
+                <artifactId>filemanager</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>

@@ -51,6 +51,10 @@ services:
     networks:
       - db-net
       - egress
+    # Filemanager byte store. Host path lives outside the container so the data survives
+    # image swaps; the path inside matches FILEMANAGER_STORAGE_ROOT in the env file.
+    volumes:
+      - parking-manager-files:/var/lib/parkingmanager/files
 
 # Two networks, two jobs:
 #   db-net  — the external MariaDB network. DNS gives us `misic-mariadb-11-8`.
@@ -70,3 +74,9 @@ networks:
     driver: bridge
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "true"
+
+volumes:
+  parking-manager-files:
+    # Named volume — survives `compose up -d` with a new image. To back up:
+    # docker run --rm -v parkingmanager_parking-manager-files:/data -v $(pwd):/backup
+    #   alpine tar -czf /backup/files.tar.gz -C /data .
