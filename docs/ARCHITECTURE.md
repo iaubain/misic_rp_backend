@@ -124,7 +124,8 @@ Table counts are the real database tables, not entity names:
 | `vehicle_types` | tariff | 9 canonical types, SVG icons under `config.icon` |
 | `tariffs` | tariff | one row per vehicle type, `tariff_config` + `charge_cap_config` JSON |
 | `plate_patterns` | parking_operations | country → regex[] for plate validation |
-| `parking_logs` | parking_operations | one row per park-in; includes `existing_balance`, `billing_recorded`, `billing_upstream_ref`, `billing_last_error`, `billing_retry_count`, `balance_fetched_at`, `billing_recorded_at` |
+| `parking_logs` | parking_operations | one row per park-in; includes `existing_balance`, `billing_recorded`, `billing_upstream_ref`, `billing_last_error`, `billing_retry_count`, `balance_fetched_at`, `billing_recorded_at`, `actions` (JSON audit trail), `subscription` (JSON) + `subscription_fetched_at` |
+| `pending_debt_recheck` | payment | outbox for the post-settle dues refresh — one row per log, deduped |
 | `parking_logs_arch` | parking_operations | archive mirror, drained nightly |
 | `parking_inspection_calls` | parking_operations | one row per inspection prompt |
 | `parking_inspection_calls_arch` | parking_operations | archive mirror |
@@ -213,11 +214,12 @@ Glob matcher supports `*` (one dotted segment) and `**` (any number of segments)
 | `integration.call.result` | `IntegrationCallRequestListener` + sync path | `IntegrationCallResult` | `PaymentResultListener`, `ParkingIntegrationResultBridge`, `VehicleContactResultListener` |
 | `parking.ops.balance` | `ParkingIntegrationResultBridge` | `ParkingBalanceFetchedEvent` | `ParkingBalanceListener` |
 | `parking.ops.billing` | `ParkingIntegrationResultBridge` | `ParkingBillingRecordedEvent` | `ParkingBillingListener` |
-| `payment.request.processed` | `PaymentResultPublisher` | current `PaymentTransaction` + mapped response | (reserved — future consumers / mobile push) |
+| `parking.ops.subscription` | `ParkingIntegrationResultBridge` | `ParkingSubscriptionFetchedEvent` | `ParkingSubscriptionListener` (stamps `subscription` JSON + `subscription_fetched_at` on the log) |
+| `payment.request.processed` | `PaymentResultPublisher` | `PaymentRequested` (current `PaymentTransaction` + mapped response) | `PostSettleDebtRecheckEnqueuer` (on SUCCESS with a `parkingLogId`, queues a dues-refresh 40–60s out) |
 
 And a few **Spring-event-only** types used inside parking_operations:
 
-- `ParkInInitiatedEvent` → multiple bridges (balance fetch, contact fetch, SMS notify, tariff assignment, FCM push)
+- `ParkInInitiatedEvent` → multiple bridges (balance fetch, **subscription inquiry**, contact fetch, SMS notify, tariff assignment, FCM push)
 - `ParkOutInitiatedEvent` → `ChargeCalculationListener`
 - `ChargeCalculatedEvent` → `ParkOutBillingBridge`, `VehicleContactFetchBridge`, `VehicleOwnerNotifyBridge`
 - `InspectionCreatedEvent` → `InspectionNotificationBridge` (FCM push)
@@ -304,6 +306,7 @@ Defined in seeders across modules:
 | `misic-get-vehicle-debt` | `parking_operations/ParkingIntegrationTemplatesSeeder` | POST | Plain-text POST of plate; response is a raw numeric string |
 | `misic-record-parking-billing` | `parking_operations/ParkingIntegrationTemplatesSeeder` | POST | Ticket load to KVCS; code 100 = ok, 101 = idempotent dup |
 | `misic-get-vehicle-contact` | `parking_operations/ParkingIntegrationTemplatesSeeder` | POST | Plate → owner contact array |
+| `misic-subscription-inquiry` | `parking_operations/ParkingIntegrationTemplatesSeeder` | GET | Plate → active-subscription record (fired on park-in in parallel with debt) |
 | `misic-send-sms` | `notification/NotificationIntegrationTemplatesSeeder` | POST | SMS gateway |
 
 ---
@@ -504,6 +507,35 @@ persisted; recomputed on each serialisation). The sign-preserving change on
 | `amount = 0` | `PAYMENT_AMOUNT_INVALID` | `PAYMENT_AMOUNT_INVALID` |
 | Upstream dues service down | `PAYMENT_DUES_UNAVAILABLE` | success (guard skipped entirely) |
 
+### 6.9 Post-settle dues refresh
+
+When a `PaymentTransaction` flips to SUCCESS and is tied to a parking log, the vehicle's
+upstream debt has just dropped — but `parking_logs.existing_balance` still reflects the pre-
+payment number. Rather than racing a synchronous re-fetch inline (would hold DB + HTTP during
+user-facing settlement), we schedule a one-shot async refresh.
+
+Shape:
+
+1. `PostSettleDebtRecheckEnqueuer` subscribes to `payment.request.processed`. On SUCCESS, it
+   reads `payment_transactions.request_context.parkingLogId` (keeping the `payment-util`
+   event stable) and upserts a `pending_debt_recheck` row with `due_at = now + random(40-60s)`.
+   Dedup is on `parking_log_id` — rapid repeat payments move the window forward rather than
+   stack rows.
+2. `PostSettleDebtRecheckScheduler` ticks every 10s under ShedLock. Each due row:
+   loads the log, drops the row if the log isn't ONGOING, otherwise re-fires
+   `misic-get-vehicle-debt` with `correlationId = parkingLogId`. The existing balance bridge
+   + `ParkingBalanceListener` write the result back — no new wiring beyond the trigger.
+3. Fire-and-forget: one attempt by default; failures are logged + the row is dropped (so a
+   permanently dead upstream doesn't accumulate rows).
+
+Env-gated by `PAYMENT_POST_SETTLE_RECHECK_ENABLED`; the enqueuer + scheduler disappear from
+the context when off. Casual payments (no `parkingLogId` on the request_context) are skipped
+entirely.
+
+Durability note: we chose a DB-backed outbox over `TaskScheduler.schedule` because an
+in-process timer loses its scheduled firings on restart. One extra `pending_debt_recheck`
+table buys us "survives rolling deploys".
+
 ---
 
 ## 7. Parking operations
@@ -522,12 +554,20 @@ POST /parking/park-in   // body = { vehicleNumberPlate, vehicleType?, countryCod
   → publish ParkInInitiatedEvent
 
 AFTER_COMMIT:
-  → TariffAssignmentListener                   → find Tariff by vehicleType, attach
+  → TariffAssignmentListener                    → find Tariff by vehicleType, attach
   → ParkInBalanceBridge (@TxEventListener)      → invokeAsync misic-get-vehicle-debt
+  → ParkInSubscriptionBridge (@TxEventListener) → invokeAsync misic-subscription-inquiry
   → VehicleContactFetchBridge                   → invokeAsync misic-get-vehicle-contact
   → VehicleOwnerNotifyBridge                    → read vehicle_owner_contacts; SMS if MSISDN
   → InspectionNotificationBridge (eventually)   → FCM push for first inspection
 ```
+
+Subscription-aware payable: `ParkingLog.getPayableAmount()` short-circuits to **0** when the
+stored `subscription` JSON passes `hasActiveSubscription()` (plate match + `status == "ACTIVE"`
++ `expirationTime >= now()`). We recompute on every read — expired subscriptions naturally
+flip to non-active without re-fetching. The park-out billing side (`misic-record-parking-billing`)
+is deliberately **not** short-circuited today; charges still get posted upstream. `PaymentInitiator`
+refuses settlement attempts on subscribed logs with `PAYMENT_SUBSCRIPTION_ACTIVE`.
 
 ### 7.2 Park-out flow
 
