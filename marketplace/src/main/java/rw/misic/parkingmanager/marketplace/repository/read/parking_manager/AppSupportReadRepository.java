@@ -15,4 +15,7 @@ public interface AppSupportReadRepository
      *  endpoints read this. Per-block {@code order} inside the row's content JSON is a
      *  mobile-side rendering concern (see §12.9 rendering rules). */
     Optional<AppSupport> findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByCreatedDateDesc(String appId);
+
+    /** Idempotent-seed lookup — matches on the ops label. */
+    Optional<AppSupport> findFirstByNameAndDeletedAtIsNull(String name);
 }
