@@ -57,8 +57,10 @@ public class AppSupport extends BaseEntity {
 
     /**
      * Free-form JSON payload. Shape documented in {@code MOBILE_INTEGRATION.md §12.9} — the
-     * canonical {@code {type: "rich_text", version, content: [{type, value, display?}, ...]}}
-     * envelope. We store whatever ops publishes; the mobile dispatches on {@code content[*].type}.
+     * canonical {@code {type: "rich_text", version, content: [{type, order, value, display?}, ...]}}
+     * envelope. Each block carries an {@code order} int; the mobile sorts ascending before
+     * rendering. We store whatever ops publishes; the mobile dispatches on {@code content[*].type}
+     * and unknown types are silently skipped.
      */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "content", nullable = false)
