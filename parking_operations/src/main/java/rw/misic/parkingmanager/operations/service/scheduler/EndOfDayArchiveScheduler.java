@@ -100,6 +100,8 @@ public class EndOfDayArchiveScheduler {
             arch.setActions(pl.getActions());
             arch.setSubscription(pl.getSubscription());
             arch.setSubscriptionFetchedAt(pl.getSubscriptionFetchedAt());
+            arch.setParkInLocationId(pl.getParkInLocationId());
+            arch.setParkOutLocationId(pl.getParkOutLocationId());
             logArchWriteRepo.save(arch);
             logWriteRepo.delete(pl);
             events.publishEvent(new ParkingLogArchivedEvent(pl.getId()));

@@ -42,6 +42,8 @@ public record ParkingLogDto(
         JsonNode subscription,
         Date subscriptionFetchedAt,
         boolean hasActiveSubscription,
+        Integer parkInLocationId,
+        Integer parkOutLocationId,
         Date createdDate,
         Date updatedDate
 ) {
@@ -71,6 +73,8 @@ public record ParkingLogDto(
                 pl.getSubscription(),
                 pl.getSubscriptionFetchedAt(),
                 pl.hasActiveSubscription(),
+                pl.getParkInLocationId(),
+                pl.getParkOutLocationId(),
                 pl.getCreatedDate(),
                 pl.getUpdatedDate()
         );

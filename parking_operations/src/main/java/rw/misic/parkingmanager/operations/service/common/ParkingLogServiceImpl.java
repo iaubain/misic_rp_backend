@@ -128,6 +128,9 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         entity.setParkInTime(now);
         // stamp the ACTUAL userId so park-out authz (role 4 → own vehicles only) works
         entity.setCreatedBy(session.getUserId());
+        // Snapshot the park-in zone from session.deployment.zone.id so cross-zone reports
+        // stay stable even if the conductor is re-deployed mid-stay.
+        entity.setParkInLocationId(zoneIdFromSession(session));
 
         if (existing.isPresent()) {
             entity.setStatus(ParkingStatus.VERIFICATION_REQUIRED);
@@ -174,6 +177,9 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         pl.setParkOutTime(new Date());
         pl.setStatus(ParkingStatus.COMPLETED);
         pl.setUpdatedBy(session.getUserId());
+        // Zone where the vehicle was closed out — may differ from parkInLocationId when a
+        // different conductor at a different zone performs the park-out.
+        pl.setParkOutLocationId(zoneIdFromSession(session));
 
         // Compute charges inline so the response already carries parkUnitSpent / parkingCharges /
         // parkingChargeId. The ChargeCalculationListener remains as a safety net for the recon
@@ -333,4 +339,24 @@ public class ParkingLogServiceImpl implements ParkingLogService {
         return new Date(base.getTime() + d.toMillis());
     }
 
+    /**
+     * Pull {@code deployment.zone.id} out of the session's JSON blob. Returns {@code null} if
+     * the session has no deployment attached or the id field is missing / non-numeric — the
+     * column is nullable, so a missing zone id just leaves the log's location stamp blank.
+     */
+    private static Integer zoneIdFromSession(UserSession session) {
+        if (session == null || session.getDeployment() == null) return null;
+        var deployment = session.getDeployment();
+        if (!deployment.has("zone")) return null;
+        var zone = deployment.get("zone");
+        if (zone == null || zone.isNull() || !zone.has("id")) return null;
+        var idNode = zone.get("id");
+        if (idNode == null || idNode.isNull()) return null;
+        if (idNode.isIntegralNumber()) return idNode.asInt();
+        try {
+            return Integer.parseInt(idNode.asString().trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
 }

@@ -124,7 +124,7 @@ Table counts are the real database tables, not entity names:
 | `vehicle_types` | tariff | 9 canonical types, SVG icons under `config.icon` |
 | `tariffs` | tariff | one row per vehicle type, `tariff_config` + `charge_cap_config` JSON |
 | `plate_patterns` | parking_operations | country → regex[] for plate validation |
-| `parking_logs` | parking_operations | one row per park-in; includes `existing_balance`, `billing_recorded`, `billing_upstream_ref`, `billing_last_error`, `billing_retry_count`, `balance_fetched_at`, `billing_recorded_at`, `actions` (JSON audit trail), `subscription` (JSON) + `subscription_fetched_at` |
+| `parking_logs` | parking_operations | one row per park-in; includes `existing_balance`, `billing_recorded`, `billing_upstream_ref`, `billing_last_error`, `billing_retry_count`, `balance_fetched_at`, `billing_recorded_at`, `actions` (JSON audit trail), `subscription` (JSON) + `subscription_fetched_at`, `park_in_location_id` + `park_out_location_id` (zone id snapshot from the session's deployment) |
 | `pending_debt_recheck` | payment | outbox for the post-settle dues refresh — one row per log, deduped |
 | `parking_logs_arch` | parking_operations | archive mirror, drained nightly |
 | `parking_inspection_calls` | parking_operations | one row per inspection prompt |

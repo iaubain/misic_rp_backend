@@ -239,11 +239,15 @@ none of them block the response.
     "subscription": null,
     "subscriptionFetchedAt": null,
     "hasActiveSubscription": false,
+    "parkInLocationId": 128,
+    "parkOutLocationId": null,
     "createdDate": "2026-12-04 11:15:33",
     "updatedDate": "2026-12-04 11:15:33"
   }
 }
 ```
+
+`parkInLocationId` / `parkOutLocationId` are snapshots of the conductor's deployment zone id (same value as `/authenticate → data.deployment.zone.id`) at park-in / park-out. Stays stable even if the conductor is re-deployed later.
 
 **Subscription + balance async landing.** Both `existingBalance` + `subscription` get populated by async upstream calls fired on park-in. For a few seconds after the response:
 - `balanceFetchedAt` / `subscriptionFetchedAt` are both `null` → neither has landed yet. Treat the row as "waiting"; refetch after a couple of seconds for the real values.
@@ -301,6 +305,8 @@ Close a parking log. Charges are calculated synchronously and already present in
     "subscription": null,
     "subscriptionFetchedAt": "2026-12-04T09:15:35.308Z",
     "hasActiveSubscription": false,
+    "parkInLocationId": 128,
+    "parkOutLocationId": 128,
     "createdDate": "2026-12-04 11:15:33",
     "updatedDate": "2026-12-04 13:12:08"
   }
@@ -1351,7 +1357,14 @@ uses it as the upstream correlation id.
   later so `parkingLog.existingBalance` stays fresh while the car is
   still ONGOING. Fire-and-forget; mobile just re-reads the log to
   see the updated balance. Casual payments (no `parkingLogId`) are
-  skipped. Env-gated.
+  skipped. Env-gated. `mobileSettings.payment.postSettleRecheck{Min,Max}DelayMs`
+  surfaces the window so clients can schedule an auto-refresh on
+  the receipt screen.
+- **ParkingLog zone snapshot** — `parkInLocationId` /
+  `parkOutLocationId` on `ParkingLogDto` carry the conductor's
+  deployment zone id (same value as `authenticate.deployment.zone.id`)
+  at park-in / park-out. Stays pinned on the log even if the
+  conductor is later re-deployed — makes cross-zone reports stable.
 
 ---
 
@@ -2051,7 +2064,9 @@ all of that.
     },
     "payment": {
       "statusCheckEverySeconds": 30,
-      "reconEveryMillis": 12000
+      "reconEveryMillis": 12000,
+      "postSettleRecheckMinDelayMs": 40000,
+      "postSettleRecheckMaxDelayMs": 60000
     },
     "filemanager": {
       "maxUploadBytes": 104857600,
@@ -2085,6 +2100,7 @@ all of that.
 | **location** | `dispatchActive.*` | Same three fields, tighter cadence for the "live map" mode. |
 | **payment** | `statusCheckEverySeconds` | Expected poll cadence the server uses on `PENDING_UPSTREAM` rows — hint for "when to refresh a pending payment on screen". |
 | **payment** | `reconEveryMillis` | Cadence of the bulk-recon loop that promotes MoMo pending → success. Set the client's auto-refresh of the receipt screen slightly looser than this. |
+| **payment** | `postSettleRecheckMinDelayMs` / `postSettleRecheckMaxDelayMs` | Server queues a dues-refresh this many ms after a payment settles on a parking log. Mobile can schedule an auto-refresh of the log view at the upper bound + a couple of seconds to pick up the new `existingBalance` without the user having to tap refresh. |
 | **filemanager** | `maxUploadBytes` | Pre-validate size before starting a multipart POST so the user sees "too large" without wasting bytes on the wire. |
 | **filemanager** | `maxConcurrentUploadsPerUser` | Don't spawn more than this many parallel upload workers — the server will 429 on the extras. |
 | **filemanager** | `allowMimes` | Pre-filter the file picker to allowed types so users can't pick a file that would be rejected server-side. |

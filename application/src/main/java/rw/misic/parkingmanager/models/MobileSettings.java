@@ -56,7 +56,13 @@ public record MobileSettings(
     @Schema(description = "Payment timings.")
     public record PaymentBlock(
             int statusCheckEverySeconds,
-            int reconEveryMillis
+            int reconEveryMillis,
+            /** Lower / upper bound (ms) of the delay before the server re-fetches the
+             *  vehicle's upstream dues after a payment flips to SUCCESS. The mobile can use
+             *  the upper bound to time an auto-refresh of the parking-log view so the user
+             *  sees the updated {@code existingBalance} once the recheck lands. */
+            long postSettleRecheckMinDelayMs,
+            long postSettleRecheckMaxDelayMs
     ) {}
 
     @Schema(description = "File upload limits.")

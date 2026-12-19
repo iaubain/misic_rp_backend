@@ -87,6 +87,21 @@ public class ParkingLog extends BaseEntity {
     private ParkingStatus status;
 
     /**
+     * Snapshot of the park-in conductor's deployment zone id (from {@code session.deployment.zone.id}).
+     * Captures where the vehicle was parked even if the session's deployment changes later —
+     * cross-zone reports and billing reconciliation depend on this staying put.
+     */
+    @Column(name = "park_in_location_id")
+    private Integer parkInLocationId;
+
+    /**
+     * Snapshot of the park-out conductor's deployment zone id. May differ from
+     * {@link #parkInLocationId} when a different conductor closes the log.
+     */
+    @Column(name = "park_out_location_id")
+    private Integer parkOutLocationId;
+
+    /**
      * Outstanding parking debt fetched from the upstream accounts service after park-in.
      * Default 0 until the async {@code misic-get-vehicle-debt} call lands. Negative values
      * from upstream (e.g. {@code -1320.0}) are stored as a positive owed amount.

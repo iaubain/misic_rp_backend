@@ -71,6 +71,12 @@ public class ParkingLogArch extends BaseEntity {
     @Column(name = "status", nullable = false, length = 32)
     private ParkingStatus status;
 
+    @Column(name = "park_in_location_id")
+    private Integer parkInLocationId;
+
+    @Column(name = "park_out_location_id")
+    private Integer parkOutLocationId;
+
     @Column(name = "existing_balance", precision = 18, scale = 2)
     private BigDecimal existingBalance;
 

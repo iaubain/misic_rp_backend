@@ -55,7 +55,9 @@ public class MobileSettingsService {
                 ),
                 new MobileSettings.PaymentBlock(
                         (int) (payment.getStatusCheck().getSchedulerFixedDelayMs() / 1000),
-                        (int) payment.getRecon().getSchedulerFixedDelayMs()
+                        (int) payment.getRecon().getSchedulerFixedDelayMs(),
+                        payment.getPostSettleRecheck().getMinDelayMs(),
+                        payment.getPostSettleRecheck().getMaxDelayMs()
                 ),
                 new MobileSettings.FilemanagerBlock(
                         fileManager.getMaxSizeBytes(),
