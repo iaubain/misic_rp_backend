@@ -11,10 +11,8 @@ import java.util.Optional;
 public interface AppSupportReadRepository
         extends ReadOnlyRepository<AppSupport, String>, FilterableRepository<AppSupport> {
 
-    /**
-     * Pick the "top" enabled row for the given app — lowest {@code ordering}, ties broken by
-     * newest {@code created_date}. Mobile's {@code /by-app} + {@code /resolve} endpoints read
-     * this.
-     */
-    Optional<AppSupport> findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByOrderingAscCreatedDateDesc(String appId);
+    /** Newest enabled row for the given app. Mobile's {@code /by-app} + {@code /resolve}
+     *  endpoints read this. Per-block {@code order} inside the row's content JSON is a
+     *  mobile-side rendering concern (see §12.9 rendering rules). */
+    Optional<AppSupport> findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByCreatedDateDesc(String appId);
 }

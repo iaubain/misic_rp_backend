@@ -42,7 +42,6 @@ public class AppSupportServiceImpl implements AppSupportService {
         row.setContentVersion(request.contentVersion() == null ? 1 : request.contentVersion());
         row.setContent(request.content());
         row.setEnabled(request.enabled() == null || request.enabled());
-        row.setOrdering(request.ordering() == null ? 0 : request.ordering());
         return writeRepo.save(row);
     }
 
@@ -57,7 +56,7 @@ public class AppSupportServiceImpl implements AppSupportService {
     @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
     public Optional<AppSupport> getByAppId(String appId) {
         if (appId == null || appId.isBlank()) return Optional.empty();
-        return readRepo.findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByOrderingAscCreatedDateDesc(appId);
+        return readRepo.findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByCreatedDateDesc(appId);
     }
 
     @Override

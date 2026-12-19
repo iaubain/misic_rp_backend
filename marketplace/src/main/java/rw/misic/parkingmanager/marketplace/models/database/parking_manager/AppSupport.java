@@ -66,14 +66,4 @@ public class AppSupport extends BaseEntity {
 
     @Column(name = "enabled", nullable = false)
     private boolean enabled = true;
-
-    /**
-     * Display order when ops has multiple enabled support rows for the same app. Lower values
-     * come first (ascending). Single-row endpoints ({@code /by-app}, {@code /resolve}) pick the
-     * lowest ordering among enabled rows, breaking ties by newest {@code created_date}. Default
-     * 0 so pre-existing rows don't need a backfill — they tie on ordering and fall back to the
-     * creation-date sort, matching the previous "newest enabled" behaviour.
-     */
-    @Column(name = "ordering", nullable = false)
-    private int ordering = 0;
 }

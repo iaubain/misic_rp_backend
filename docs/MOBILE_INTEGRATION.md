@@ -1409,10 +1409,12 @@ uses it as the upstream correlation id.
   highest-enabled release so the next-highest becomes effective.
   Both token-gated. Publish still does not auto-disable previous —
   by design: resolver picks highest enabled `versionCode`.
-- **AppSupport.ordering + attach/detach helper** — support rows
-  gain an `ordering` int (lower = earlier; default 0). Mobile's
-  `/by-app` and `/resolve` pick the lowest-ordering enabled row
-  and break ties by newest `createdDate`. New
+- **Support block `order` + release attach/detach helper** — each
+  block inside `AppSupport.content.content[]` carries an optional
+  `order` int. Mobile **sorts by `order` ascending** before
+  rendering (stable sort; blocks without `order` go to the end as
+  a safety net). Ops should always set it — convention is to step
+  by 10 so inserts don't force a renumber. New
   `PATCH /application/release/{id}/support?supportId=…` lets ops
   pin / unpin a support row on an existing release without re-
   publishing. FK is nullable, so a release can have no support
@@ -1935,22 +1937,21 @@ Both endpoints return the same envelope. `data: null` when nothing matches.
       "type": "rich_text",
       "version": 1,
       "content": [
-        { "type": "heading",    "value": "MISIC Support",       "level": 1 },
-        { "type": "text",       "value": "Email us" },
-        { "type": "email",      "value": "iaubain@yahoo.fr",     "display": "iaubain@yahoo.fr" },
-        { "type": "email",      "value": "support@misic.org.rw", "display": "support@misic.org.rw" },
-        { "type": "line_break" },
-        { "type": "bold",       "value": "Or call" },
-        { "type": "phone",      "value": "+250788490104",        "display": "+250 788 490 104" },
-        { "type": "line_break" },
-        { "type": "text",       "value": "More info on our site:" },
-        { "type": "url",        "value": "https://misic.org.rw",  "display": "misic.org.rw" },
-        { "type": "image",      "value": "https://cdn.misic.org.rw/help-map.png", "alt": "Office map" },
-        { "type": "button",     "value": "https://wa.me/250788490104", "label": "Chat on WhatsApp" }
+        { "type": "heading",    "order": 10, "value": "MISIC Support",       "level": 1 },
+        { "type": "text",       "order": 20, "value": "Email us" },
+        { "type": "email",      "order": 30, "value": "iaubain@yahoo.fr",     "display": "iaubain@yahoo.fr" },
+        { "type": "email",      "order": 40, "value": "support@misic.org.rw", "display": "support@misic.org.rw" },
+        { "type": "line_break", "order": 50 },
+        { "type": "bold",       "order": 60, "value": "Or call" },
+        { "type": "phone",      "order": 70, "value": "+250788490104",        "display": "+250 788 490 104" },
+        { "type": "line_break", "order": 80 },
+        { "type": "text",       "order": 90,  "value": "More info on our site:" },
+        { "type": "url",        "order": 100, "value": "https://misic.org.rw",  "display": "misic.org.rw" },
+        { "type": "image",      "order": 110, "value": "https://cdn.misic.org.rw/help-map.png", "alt": "Office map" },
+        { "type": "button",     "order": 120, "value": "https://wa.me/250788490104", "label": "Chat on WhatsApp" }
       ]
     },
     "enabled": true,
-    "ordering": 0,
     "createdDate": "2026-12-15 10:00:00",
     "updatedDate": "2026-12-19 15:00:00"
   }
@@ -1966,7 +1967,6 @@ Both endpoints return the same envelope. `data: null` when nothing matches.
 | `appId` | string | Echoes `appName`. |
 | `contentVersion` | int | Matches `content.version`. See rules below. |
 | `content` | object | The payload. See §12.9.3. |
-| `ordering` | int | Display order when ops has multiple enabled rows for the same app. **Lower comes first** (ascending). Default `0`. Single-row endpoints pick the lowest `ordering` and break ties by newest `createdDate`. |
 | `enabled` / `createdDate` / `updatedDate` | — | Audit. Mobile can use `updatedDate` to detect "has ops updated this since I cached it?". |
 
 #### 12.9.3 `content` envelope
@@ -1975,11 +1975,20 @@ Both endpoints return the same envelope. `data: null` when nothing matches.
 |---|---|---|
 | `type` | string | Today always `"rich_text"`. **Unknown envelope types must be ignored** — render a plain "see our website" fallback and move on. |
 | `version` | int | Envelope schema version. Mobile picks its renderer on this; v1 is defined below. **Unknown versions must be ignored** — same fallback rule. |
-| `content` | array | Ordered list of blocks. Mobile walks it **top-to-bottom** and renders each. |
+| `content` | array | List of blocks. **Mobile sorts by `order` ascending** (see §12.9.4 + §12.9.5) before rendering. |
 
 #### 12.9.4 v1 block types
 
-Each block has at least `type` + `value`; a few have optional fields.
+Common fields on **every** block:
+
+| field | type | required | notes |
+|---|---|---|---|
+| `type` | string | yes | Block kind — drives the renderer (`text`, `email`, …). |
+| `order` | int | **recommended** | Ascending display order. Ops sets it so the mobile is never guessing. Blocks without `order` get a fallback (see §12.9.5 rule 1). Common practice: step by 10 (`10, 20, 30, …`) so inserts don't force a renumber. |
+| `value` | string | depends on type | The data (email address, phone number, URL, text body). |
+| `display` | string | no | Presentation-only string. Prefer `display ?: value` when rendering; always use `value` to build intents. |
+
+Per-type extras:
 
 | block `type` | fields | Android rendering | User interaction |
 |---|---|---|---|
@@ -1999,10 +2008,11 @@ Each block has at least `type` + `value`; a few have optional fields.
 - `display` — the string to **render** when it differs from `value`. E.g. phone `value: "+250788490104"` but `display: "+250 788 490 104"`. Always use `display ?: value` for presentation; use `value` for the intent.
 - `label` on buttons is user-visible; mandatory. If missing, skip the block.
 - `alt` on images drives accessibility (`contentDescription`); optional.
+- `order` on blocks — see rule 1 below.
 
 #### 12.9.5 Rendering rules (hard contract)
 
-1. **Walk `content.content[]` top-to-bottom, render each block in order.** Do not re-order.
+1. **Sort `content.content[]` by `order` ascending, then render top-to-bottom.** Blocks with the same `order` keep their array order (stable sort). Blocks **missing** `order` are treated as "order = max(seen) + 1" — effectively pushed to the end — but ops should always set it; this is a safety net, not a design.
 2. **Unknown block `type` → silently skip.** No crash, no error badge, no "unsupported" placeholder.
 3. **Unknown envelope `type` or `version` → fall back to a plain "contact support on our website" screen.** Do not attempt to render.
 4. **Missing required field on a known type → skip that block.** E.g. `email` with no `value`, `button` with no `label`.
@@ -2039,7 +2049,9 @@ fun render(container: LinearLayout, support: SupportDto) {
     val envelope = support.content ?: return showFallback(container)
     if (envelope.type != "rich_text" || envelope.version != 1) return showFallback(container)
 
-    envelope.content.forEach { block ->
+    envelope.content
+        .sortedBy { it.order ?: Int.MAX_VALUE }
+        .forEach { block ->
         when (block.type) {
             "heading" -> container.addView(headingView(block.value, block.level ?: 2))
             "text"    -> container.addView(textView(block.value))
