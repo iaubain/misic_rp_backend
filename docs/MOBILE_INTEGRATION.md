@@ -249,6 +249,30 @@ none of them block the response.
 
 `parkInLocationId` / `parkOutLocationId` are snapshots of the conductor's deployment zone id (same value as `/authenticate → data.deployment.zone.id`) at park-in / park-out. Stays stable even if the conductor is re-deployed later.
 
+**`subscription` shape** (when the inquiry landed; `null` otherwise):
+
+```json
+{
+  "plateNum":       "RAK561I",
+  "status":         "ACTIVE",
+  "subscriptionId": "12080366-RAK561I",
+  "creationTime":   "2026-12-15T16:46:15Z",
+  "expirationTime": "2027-01-15T21:59:59Z",
+  "locationId":     "102"
+}
+```
+
+| field | type | notes |
+|---|---|---|
+| `plateNum` | string | Echo of the plate the server queried. Compared against `parkingLog.vehicleNumberPlate` (case-insensitive) when computing `hasActiveSubscription`. |
+| `status` | string | Observed values: `ACTIVE`, `INACTIVE`, `EXPIRED`, `CANCELLED`. Only `ACTIVE` contributes to `hasActiveSubscription`. Treat as free-form string on the mobile side — don't block on an unknown value. |
+| `subscriptionId` | string | Upstream primary key. Useful for the "subscription active — valid until X" display line. |
+| `creationTime` | string (ISO-8601 UTC) | When the subscription was created upstream. |
+| `expirationTime` | string (ISO-8601 UTC) | Compared against server `now()` at every read to drive `hasActiveSubscription`. |
+| `locationId` | string | Zone id the subscription is valid at (upstream's own id space — not necessarily the same as `parkInLocationId`). Today we don't enforce a match; ops decided a subscription is honoured across zones. |
+
+The backend stores whatever upstream returned (including any new fields upstream may add later) on the row's `subscription` JSON column. Mobile only sees the fields above. If you need to display a new field upstream adds, ask backend to surface it — don't parse the raw column.
+
 **Subscription + balance async landing.** Both `existingBalance` + `subscription` get populated by async upstream calls fired on park-in. For a few seconds after the response:
 - `balanceFetchedAt` / `subscriptionFetchedAt` are both `null` → neither has landed yet. Treat the row as "waiting"; refetch after a couple of seconds for the real values.
 - `subscription` carries the raw upstream payload once the inquiry lands; `hasActiveSubscription` is a server-computed convenience boolean (`plateNum` matches + `status == "ACTIVE"` + `expirationTime >= now()`).
