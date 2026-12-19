@@ -215,6 +215,17 @@ public class MarketplaceServiceImpl implements MarketplaceService, AppUpdateReso
 
     @Override
     @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
+    public AppRelease setSupport(String releaseId, String supportId) {
+        AppRelease row = releaseWriteRepo.findById(releaseId)
+                .orElseThrow(() -> ResourceNotFoundException.of("AppRelease", releaseId));
+        String normalized = (supportId == null || supportId.isBlank()) ? null : supportId;
+        if (java.util.Objects.equals(row.getSupportId(), normalized)) return row;
+        row.setSupportId(normalized);
+        return releaseWriteRepo.save(row);
+    }
+
+    @Override
+    @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
     public AppRelease rollback(String appName, String packageName, String countryCode) {
         requireNotBlank("appName", appName);
         requireNotBlank("packageName", packageName);

@@ -1409,6 +1409,14 @@ uses it as the upstream correlation id.
   highest-enabled release so the next-highest becomes effective.
   Both token-gated. Publish still does not auto-disable previous —
   by design: resolver picks highest enabled `versionCode`.
+- **AppSupport.ordering + attach/detach helper** — support rows
+  gain an `ordering` int (lower = earlier; default 0). Mobile's
+  `/by-app` and `/resolve` pick the lowest-ordering enabled row
+  and break ties by newest `createdDate`. New
+  `PATCH /application/release/{id}/support?supportId=…` lets ops
+  pin / unpin a support row on an existing release without re-
+  publishing. FK is nullable, so a release can have no support
+  attached at all.
 
 ---
 
@@ -1942,6 +1950,7 @@ Both endpoints return the same envelope. `data: null` when nothing matches.
       ]
     },
     "enabled": true,
+    "ordering": 0,
     "createdDate": "2026-12-15 10:00:00",
     "updatedDate": "2026-12-19 15:00:00"
   }
@@ -1957,6 +1966,7 @@ Both endpoints return the same envelope. `data: null` when nothing matches.
 | `appId` | string | Echoes `appName`. |
 | `contentVersion` | int | Matches `content.version`. See rules below. |
 | `content` | object | The payload. See §12.9.3. |
+| `ordering` | int | Display order when ops has multiple enabled rows for the same app. **Lower comes first** (ascending). Default `0`. Single-row endpoints pick the lowest `ordering` and break ties by newest `createdDate`. |
 | `enabled` / `createdDate` / `updatedDate` | — | Audit. Mobile can use `updatedDate` to detect "has ops updated this since I cached it?". |
 
 #### 12.9.3 `content` envelope
@@ -2070,6 +2080,10 @@ Operators publish and toggle releases via:
 - `POST /application/release/rollback?appName&packageName&countryCode` — disables the current
   highest-enabled release so the next-highest-enabled becomes effective. Returns the new
   effective release (or null if nothing is enabled anymore). Walks back one step at a time.
+- `PATCH /application/release/{id}/support?supportId=<id>` — **attach / detach a support row**
+  on an existing release without re-publishing. Omit `supportId` (or pass empty) to clear.
+  The FK is nullable: a release never needs a support row, and the link can be added or
+  removed any time.
 - `POST /application/release/filter` — list / page.
 
 **Notes on publish semantics:**

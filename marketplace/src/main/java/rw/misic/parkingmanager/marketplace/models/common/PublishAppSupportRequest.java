@@ -11,6 +11,9 @@ public record PublishAppSupportRequest(
         @NotBlank @Size(max = 120) String appId,
         @Min(1)                    Integer contentVersion,
         @NotNull                   JsonNode content,
-                                   Boolean enabled
+                                   Boolean enabled,
+        /** Display order among multiple enabled support rows for the same app. Lower first
+         *  (ascending). Null → 0. */
+                                   Integer ordering
 ) {
 }

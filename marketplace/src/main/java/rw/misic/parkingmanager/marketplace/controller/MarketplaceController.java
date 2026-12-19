@@ -101,6 +101,19 @@ public class MarketplaceController {
         return ApiResponse.ok(service.effective(appName, packageName, countryCode));
     }
 
+    @Operation(summary = "Back-office — attach or detach a support row to a release",
+            description = "`supportId` empty / omitted clears the pin. The link is optional " +
+                    "and can be added or removed any time without re-publishing.")
+    @RequiresValidToken
+    @PatchMapping("/release/{id}/support")
+    public ApiResponse<AppRelease> setSupport(
+            @PathVariable String id,
+            @RequestParam(value = "supportId", required = false) String supportId
+    ) {
+        return ApiResponse.ok(service.setSupport(id, supportId),
+                (supportId == null || supportId.isBlank()) ? "support-cleared" : "support-set");
+    }
+
     @Operation(summary = "Back-office — rollback the current latest release",
             description = "Disables the currently highest-enabled release for the tuple so the " +
                     "next-highest-enabled becomes effective (or null when none remains). " +

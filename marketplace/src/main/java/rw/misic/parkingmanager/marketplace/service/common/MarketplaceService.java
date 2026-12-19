@@ -35,4 +35,9 @@ public interface MarketplaceService {
      * is enabled anymore).
      */
     AppRelease rollback(String appName, String packageName, String countryCode);
+
+    /** Attach / detach a support row to an existing release. {@code supportId == null} or
+     *  blank clears the pin. The link is optional — publish does not require it, and it can
+     *  be added or removed any time without re-publishing the release. */
+    AppRelease setSupport(String releaseId, String supportId);
 }

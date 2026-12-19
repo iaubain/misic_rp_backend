@@ -11,6 +11,10 @@ import java.util.Optional;
 public interface AppSupportReadRepository
         extends ReadOnlyRepository<AppSupport, String>, FilterableRepository<AppSupport> {
 
-    /** Newest enabled row for the given app. Mobile's {@code by-app} endpoint reads this. */
-    Optional<AppSupport> findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByCreatedDateDesc(String appId);
+    /**
+     * Pick the "top" enabled row for the given app — lowest {@code ordering}, ties broken by
+     * newest {@code created_date}. Mobile's {@code /by-app} + {@code /resolve} endpoints read
+     * this.
+     */
+    Optional<AppSupport> findFirstByAppIdAndEnabledTrueAndDeletedAtIsNullOrderByOrderingAscCreatedDateDesc(String appId);
 }
