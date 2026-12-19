@@ -202,6 +202,42 @@ public class MarketplaceServiceImpl implements MarketplaceService, AppUpdateReso
         return releaseReadRepo.filter(filter == null ? new FilterRequest() : filter);
     }
 
+    @Override
+    @Transactional(readOnly = true, transactionManager = "parkingManagerReadTransactionManager")
+    public AppRelease effective(String appName, String packageName, String countryCode) {
+        requireNotBlank("appName", appName);
+        requireNotBlank("packageName", packageName);
+        requireNotBlank("countryCode", countryCode);
+        List<AppRelease> page = releaseReadRepo.findLatestEnabled(
+                appName, packageName, countryCode, PageRequest.of(0, 1));
+        return page.isEmpty() ? null : page.getFirst();
+    }
+
+    @Override
+    @Transactional(transactionManager = "parkingManagerWriteTransactionManager")
+    public AppRelease rollback(String appName, String packageName, String countryCode) {
+        requireNotBlank("appName", appName);
+        requireNotBlank("packageName", packageName);
+        requireNotBlank("countryCode", countryCode);
+        List<AppRelease> page = releaseReadRepo.findLatestEnabled(
+                appName, packageName, countryCode, PageRequest.of(0, 1));
+        if (page.isEmpty()) {
+            throw new ApplicationException(404, "RELEASE_NO_ENABLED_TO_ROLLBACK",
+                    "no enabled release exists for " + appName + "/" + countryCode);
+        }
+        AppRelease current = page.getFirst();
+        current.setEnabled(false);
+        releaseWriteRepo.save(current);
+        log.info("rollback: disabled {} (versionCode={}) for {}/{}",
+                current.getId(), current.getVersionCode(), appName, countryCode);
+
+        // Next enabled becomes the new "latest". Null = nothing left; the caller gets the
+        // same signal checkUpdate uses — "no release on file" → mobile treats itself as current.
+        List<AppRelease> after = releaseReadRepo.findLatestEnabled(
+                appName, packageName, countryCode, PageRequest.of(0, 1));
+        return after.isEmpty() ? null : after.getFirst();
+    }
+
     private static void requireNotBlank(String name, String value) {
         if (value == null || value.isBlank()) {
             throw ApplicationException.badRequest("MARKETPLACE_PARAM_REQUIRED",

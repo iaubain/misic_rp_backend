@@ -18,4 +18,15 @@ public interface AppSupportService {
     PageResponse<AppSupport> filter(FilterRequest filter);
 
     AppSupport softDelete(String id);
+
+    /**
+     * Context-aware lookup — mobile passes the same tuple it uses for {@code checkUpdate}
+     * ({@code appName}, {@code packageName}, {@code countryCode}, optional {@code versionCode}).
+     * Resolves the applicable release and returns its pinned {@code supportId} row when set;
+     * otherwise falls back to {@code getByAppId(appName)}. Null when nothing matches.
+     */
+    Optional<AppSupport> resolveForContext(String appName,
+                                           String packageName,
+                                           String countryCode,
+                                           Integer versionCode);
 }

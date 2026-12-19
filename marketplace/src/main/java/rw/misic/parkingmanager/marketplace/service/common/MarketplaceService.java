@@ -22,4 +22,17 @@ public interface MarketplaceService {
     AppRelease getById(String id);
 
     PageResponse<AppRelease> filter(FilterRequest filter);
+
+    /**
+     * Dry-run of the {@code checkUpdate} resolver — returns the row the mobile would see right
+     * now for this (app, package, country). Null when no enabled release exists.
+     */
+    AppRelease effective(String appName, String packageName, String countryCode);
+
+    /**
+     * Disable the current highest-enabled release for (app, package, country) so the previous
+     * enabled release becomes effective. Returns the new effective release (or null if nothing
+     * is enabled anymore).
+     */
+    AppRelease rollback(String appName, String packageName, String countryCode);
 }

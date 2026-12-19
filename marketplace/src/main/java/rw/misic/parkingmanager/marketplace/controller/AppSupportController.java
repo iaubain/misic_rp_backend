@@ -64,6 +64,21 @@ public class AppSupportController {
         return ApiResponse.ok(service.getByAppId(appId).orElse(null));
     }
 
+    @Operation(summary = "Public — context-aware support (same inputs as checkUpdate)",
+            description = "Resolves the applicable release first, returns its pinned support " +
+                    "row when set, otherwise falls back to the newest enabled row for appName. " +
+                    "Mobile calls this directly; no auth required.")
+    @GetMapping("/resolve")
+    public ApiResponse<AppSupport> resolveForContext(
+            @RequestParam("appName") String appName,
+            @RequestParam(value = "packageName", required = false) String packageName,
+            @RequestParam(value = "countryCode", required = false) String countryCode,
+            @RequestParam(value = "versionCode", required = false) Integer versionCode
+    ) {
+        return ApiResponse.ok(service.resolveForContext(appName, packageName, countryCode, versionCode)
+                .orElse(null));
+    }
+
     @Operation(summary = "List support rows via optional appId filter (paginated, newest first)")
     @RequiresValidToken
     @GetMapping

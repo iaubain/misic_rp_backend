@@ -85,4 +85,34 @@ public class MarketplaceController {
     public ApiResponse<PageResponse<AppRelease>> filter(@RequestBody FilterRequest filter) {
         return ApiResponse.ok(service.filter(filter));
     }
+
+    @Operation(summary = "Back-office — effective release for a tuple",
+            description = "Dry-run of the checkUpdate resolver. Returns the release row that " +
+                    "mobile would currently see as 'latest' for the (appName, packageName, " +
+                    "countryCode) tuple. Null when none exists. Use to verify an unpublish / " +
+                    "rollback landed the way ops expected without pushing a device request.")
+    @RequiresValidToken
+    @GetMapping("/release/effective")
+    public ApiResponse<AppRelease> effective(
+            @RequestParam("appName") String appName,
+            @RequestParam("packageName") String packageName,
+            @RequestParam("countryCode") String countryCode
+    ) {
+        return ApiResponse.ok(service.effective(appName, packageName, countryCode));
+    }
+
+    @Operation(summary = "Back-office — rollback the current latest release",
+            description = "Disables the currently highest-enabled release for the tuple so the " +
+                    "next-highest-enabled becomes effective (or null when none remains). " +
+                    "Returns the new effective release. Idempotent-ish: calling repeatedly " +
+                    "walks back the version history one step at a time.")
+    @RequiresValidToken
+    @PostMapping("/release/rollback")
+    public ApiResponse<AppRelease> rollback(
+            @RequestParam("appName") String appName,
+            @RequestParam("packageName") String packageName,
+            @RequestParam("countryCode") String countryCode
+    ) {
+        return ApiResponse.ok(service.rollback(appName, packageName, countryCode), "rolled-back");
+    }
 }

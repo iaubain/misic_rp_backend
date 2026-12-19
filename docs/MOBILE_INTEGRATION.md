@@ -1396,6 +1396,19 @@ uses it as the upstream correlation id.
   forward-compat — mobile must silently skip unknown types.
   `AppRelease.supportId` optionally pins a release to a specific
   support row.
+- **Context-aware support (§12.9)** — new
+  `GET /application/support/resolve?appName=&packageName=&countryCode=&versionCode=`
+  (public) — one call, same tuple the mobile already has for
+  `checkUpdate`. Returns the release-pinned support row when set,
+  falls back to the newest enabled for `appName`. Preferred over
+  `/by-app` going forward.
+- **Back-office release helpers (§12.10)** —
+  `GET /application/release/effective` dry-runs the checkUpdate
+  resolver (which release would mobile see right now?).
+  `POST /application/release/rollback` disables the current
+  highest-enabled release so the next-highest becomes effective.
+  Both token-gated. Publish still does not auto-disable previous —
+  by design: resolver picks highest enabled `versionCode`.
 
 ---
 
@@ -1852,7 +1865,7 @@ list of typed blocks. The server stores a *schema version* alongside the content
 future block types can land without breaking older clients: unknown types should be
 ignored on the mobile side (don't crash — just skip).
 
-**Public read (mobile):**
+**Public read (mobile) — two options:**
 
 ```
 GET /application/support/by-app/{appId}
@@ -1862,9 +1875,18 @@ GET /application/support/by-app/{appId}
   `MISIC_CONDUCTOR`).
 - Returns the **newest enabled** row for that app. `data` is `null` when none exists.
 - No auth required.
-- A specific release can override which support row applies — if
-  `release.supportId` is present, prefer that over the `by-app` lookup (see
-  `GET /application/support/{id}`).
+- Simple but ignores release-specific pins.
+
+```
+GET /application/support/resolve?appName=…&packageName=…&countryCode=…&versionCode=…
+```
+
+- Same inputs as `/application/checkUpdate`. Recommended path — one call, same tuple the
+  mobile already has.
+- Server resolves the effective release first and returns its pinned `supportId` row when
+  set. Otherwise falls back to the `by-app` lookup above. `null` when nothing matches.
+- No auth required.
+- Use this when the mobile wants the "right" support for the specific build it's running.
 
 **Response shape**
 
@@ -1935,9 +1957,23 @@ Operators publish and toggle releases via:
 
 - `POST /application/release` — publish a new release (token-gated). Optional `supportId` pins
   the release to a specific `AppSupport` row (overrides the `by-app` lookup for that version).
-- `PATCH /application/release/{id}/enable` | `/disable` — toggle without deleting.
+- `PATCH /application/release/{id}/enable` | `/disable` — toggle without deleting. `/disable`
+  is the "unpublish" operation.
 - `GET /application/release/{id}` — inspect.
+- `GET /application/release/effective?appName&packageName&countryCode` — **dry-run of the
+  checkUpdate resolver.** Returns the row mobile would currently see as "latest" for the
+  tuple. Useful to confirm a rollback / unpublish actually landed without pushing a request
+  from a device.
+- `POST /application/release/rollback?appName&packageName&countryCode` — disables the current
+  highest-enabled release so the next-highest-enabled becomes effective. Returns the new
+  effective release (or null if nothing is enabled anymore). Walks back one step at a time.
 - `POST /application/release/filter` — list / page.
+
+**Notes on publish semantics:**
+- Publishing a new release does **not** auto-disable the previous one. It doesn't need to —
+  the resolver picks the highest `versionCode` among enabled rows. Multiple enabled releases
+  coexist with no harm; only the top wins.
+- "Unpublish" = `/disable`. There's no separate soft-delete for releases.
 
 For support content:
 
