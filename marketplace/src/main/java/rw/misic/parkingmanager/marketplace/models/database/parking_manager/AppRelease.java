@@ -76,4 +76,13 @@ public class AppRelease extends BaseEntity {
 
     @Column(name = "enabled", nullable = false)
     private boolean enabled = true;
+
+    /**
+     * Optional pin — this release's "help / support" content. When set, the mobile should
+     * prefer this over the {@code GET /application/support/by-app/{appId}} fallback. Scalar
+     * reference (no JPA relation) to keep the response envelope simple and avoid cross-entity
+     * lazy-loading surprises.
+     */
+    @Column(name = "support_id", length = 120)
+    private String supportId;
 }

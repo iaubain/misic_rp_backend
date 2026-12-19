@@ -141,6 +141,9 @@ Table counts are the real database tables, not entity names:
 | `notification_messages_arch` | notification | archive mirror |
 | `payment_methods` | payment | shape of each payment option (form_config, response_mapping, callback_mapping, check_status_template, check_status_config) |
 | `payment_transactions` | payment | one row per payment attempt (includes `raw_request`, `raw_response`, `next_check_status_at`, `last_check_status_at`, `check_retry_count`) |
+| `app_releases` | marketplace | mobile version catalog; optional `support_id` FK to `app_support` |
+| `app_check_logs` | marketplace | audit of every `checkUpdate` hit |
+| `app_support` | marketplace | versioned rich-text help/support JSON per app |
 | `shedlock` | shedlock lib | distributed lock rows for @SchedulerLock |
 
 ---

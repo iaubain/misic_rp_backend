@@ -175,6 +175,7 @@ public class MarketplaceServiceImpl implements MarketplaceService, AppUpdateReso
         row.setReleaseNotes(request.releaseNotes());
         row.setReleasedAt(request.releasedAt() != null ? request.releasedAt() : new Date());
         row.setEnabled(request.enabled() == null || request.enabled());
+        row.setSupportId(request.supportId());
         return releaseWriteRepo.save(row);
     }
 

@@ -22,6 +22,8 @@ public record PublishReleaseRequest(
         @Min(1)                     Integer minSupportedVersionCode,
         @Size(max = 2000)           String releaseNotes,
                                     Date   releasedAt,
-                                    Boolean enabled
+                                    Boolean enabled,
+        /** Optional id of an existing {@code app_support} row to pin to this release. */
+        @Size(max = 120)            String supportId
 ) {
 }

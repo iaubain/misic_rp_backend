@@ -1389,6 +1389,13 @@ uses it as the upstream correlation id.
   deployment zone id (same value as `authenticate.deployment.zone.id`)
   at park-in / park-out. Stays pinned on the log even if the
   conductor is later re-deployed — makes cross-zone reports stable.
+- **App support (§12.9)** — new
+  `GET /application/support/by-app/{appId}` (public) returns the
+  rich-text help content. Blocks are typed (`email`, `phone`, `text`,
+  `url`, `heading`, `button`, `image`, …) with a `contentVersion` for
+  forward-compat — mobile must silently skip unknown types.
+  `AppRelease.supportId` optionally pins a release to a specific
+  support row.
 
 ---
 
@@ -1838,14 +1845,107 @@ update page when ready. `force_update == "true"` bumps to a modal that blocks th
 All four routes converge on **"download → open update page when APK is on disk"**. Don't
 duplicate the logic per trigger; wire them all into one manager.
 
-### 12.9 Admin surface (not called from mobile)
+### 12.9 App support — versioned rich-text help content
+
+Operators publish a JSON help/support blob per app. The mobile renders it as a
+list of typed blocks. The server stores a *schema version* alongside the content so
+future block types can land without breaking older clients: unknown types should be
+ignored on the mobile side (don't crash — just skip).
+
+**Public read (mobile):**
+
+```
+GET /application/support/by-app/{appId}
+```
+
+- `appId` matches the `appName` you sent to `/application/checkUpdate` (e.g.
+  `MISIC_CONDUCTOR`).
+- Returns the **newest enabled** row for that app. `data` is `null` when none exists.
+- No auth required.
+- A specific release can override which support row applies — if
+  `release.supportId` is present, prefer that over the `by-app` lookup (see
+  `GET /application/support/{id}`).
+
+**Response shape**
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "abc123…",
+    "name": "misic-conductor-2026-H2",
+    "appId": "MISIC_CONDUCTOR",
+    "contentVersion": 1,
+    "content": {
+      "type": "rich_text",
+      "version": 1,
+      "content": [
+        { "type": "email", "value": "iaubain@yahoo.fr",     "display": "- iaubain@yahoo.fr" },
+        { "type": "email", "value": "support@misic.org.rw", "display": "- support@misic.org.rw" },
+        { "type": "text",  "value": "cg ukaduhamagara" },
+        { "type": "phone", "value": "+250 788 490 104",     "display": "+250 788 490 104" }
+      ]
+    },
+    "enabled": true,
+    "createdDate": "...",
+    "updatedDate": "..."
+  }
+}
+```
+
+**`content` envelope**
+
+| field | type | notes |
+|---|---|---|
+| `type` | string | Envelope type. Today always `"rich_text"`. New envelopes can be introduced later (e.g. `"faq"`, `"video"`); mobile should ignore unknown envelope types and fall back to showing a plain "see website" link. |
+| `version` | int | **Envelope schema version** — matches `contentVersion` on the row. Mobile branches on this to pick a renderer. v1 is defined below. |
+| `content` | array | Ordered list of blocks the mobile walks top-to-bottom. |
+
+**v1 block types** — each block has at least `type` + `value`; some have an optional `display` the UI should prefer over `value` for presentation.
+
+| block `type` | fields | Android rendering | User interaction |
+|---|---|---|---|
+| `text` | `value` | `TextView` | none |
+| `email` | `value`, `display?` | `ClickableSpan` on `display ?: value` | open email client with `mailto:value` |
+| `phone` | `value`, `display?` | `ClickableSpan` on `display ?: value` | open dialer with `tel:value` |
+| `url` | `value`, `display?` | `ClickableSpan` on `display ?: value` | open browser to `value` |
+| `bold` | `value` | `TextView` with bold span | none |
+| `heading` | `value`, `level?` (1–4) | `TextView` larger / bold | none |
+| `line_break` | — | blank line between blocks | none |
+| `image` | `value` (image URL), `alt?` | `ImageView` with `contentDescription = alt` | none (tap to zoom optional) |
+| `button` | `value` (URL), `label` | material button | open `value` (URL / `tel:` / `mailto:`) |
+
+**Fallback rule**: a block whose `type` is not recognised **must be silently skipped** — don't throw, don't show "unknown block". That's the forward-compat contract.
+
+**Field details**
+
+- `value` — the data (email address, phone number, URL, text body). Always present on blocks that need it.
+- `display` — the string to render when it differs from `value`. E.g. phone `value: "+250788490104"` but `display: "+250 788 490 104"`. Use `display ?: value`.
+- For `email` / `phone` / `url` / `button` the mobile builds the appropriate intent from `value`; don't parse / mutate it client-side.
+
+**When to fetch + cache**
+
+- On app launch, after `/mobileSettings`, hit `GET /application/support/by-app/{appId}`.
+- Cache in SharedPreferences / DB keyed by `id`. On a new app launch you can show the cached copy immediately, then re-fetch and swap if the server returned something with a different `updatedDate`.
+- No push — ops updates are visible on the next launch.
+
+### 12.10 Admin surface (not called from mobile)
 
 Operators publish and toggle releases via:
 
-- `POST /application/release` — publish a new release (token-gated).
+- `POST /application/release` — publish a new release (token-gated). Optional `supportId` pins
+  the release to a specific `AppSupport` row (overrides the `by-app` lookup for that version).
 - `PATCH /application/release/{id}/enable` | `/disable` — toggle without deleting.
 - `GET /application/release/{id}` — inspect.
 - `POST /application/release/filter` — list / page.
+
+For support content:
+
+- `POST /application/support` — add a new row (token-gated).
+- `DELETE /application/support/{id}` — soft-delete.
+- `GET /application/support/{id}` — inspect.
+- `GET /application/support?appId=…` — list rows for an app (newest first).
+- `POST /application/support/filter` — standard filter envelope.
 
 Mobile clients do **not** call these endpoints.
 
