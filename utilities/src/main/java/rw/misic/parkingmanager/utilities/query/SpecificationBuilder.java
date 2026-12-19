@@ -12,6 +12,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import rw.misic.parkingmanager.utilities.exception.ApplicationException;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -106,7 +107,7 @@ public final class SpecificationBuilder {
         String field = c.getField();
         int dot = field.indexOf('.');
         if (dot < 0 || dot == field.length() - 1) {
-            throw new IllegalArgumentException(
+            throw ApplicationException.badRequest("FILTER_JSON_FIELD_INVALID",
                     "JSON_* operators require field 'column.jsonPath', got: " + field);
         }
         String column = field.substring(0, dot);
@@ -154,7 +155,8 @@ public final class SpecificationBuilder {
     private static Predicate betweenPredicate(CriteriaBuilder cb, Expression<Comparable> path, Object value) {
         Collection<?> range = asCollection(value);
         if (range.size() != 2) {
-            throw new IllegalArgumentException("BETWEEN expects a 2-element list, got " + range.size());
+            throw ApplicationException.badRequest("FILTER_BETWEEN_INVALID",
+                    "BETWEEN expects a 2-element list, got " + range.size());
         }
         Object[] bounds = range.toArray();
         return cb.between(path, (Comparable) bounds[0], (Comparable) bounds[1]);
@@ -163,12 +165,14 @@ public final class SpecificationBuilder {
     private static Collection<?> asCollection(Object value) {
         if (value instanceof Collection<?> c) return c;
         if (value instanceof Object[] a) return List.of(a);
-        throw new IllegalArgumentException("Expected a collection or array for IN/NOT_IN/BETWEEN, got " + value);
+        throw ApplicationException.badRequest("FILTER_COLLECTION_INVALID",
+                "Expected a collection or array for IN/NOT_IN/BETWEEN, got " + value);
     }
 
     private static Path<?> resolvePath(Root<?> root, String fieldPath, Map<String, Join<?, ?>> joinCache) {
         if (fieldPath == null || fieldPath.isBlank()) {
-            throw new IllegalArgumentException("filter field is required");
+            throw ApplicationException.badRequest("FILTER_FIELD_REQUIRED",
+                    "every filter criterion must set a non-blank 'field'");
         }
         String[] parts = fieldPath.split("\\.");
         if (parts.length == 1) {

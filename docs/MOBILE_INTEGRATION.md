@@ -1419,6 +1419,12 @@ uses it as the upstream correlation id.
   pin / unpin a support row on an existing release without re-
   publishing. FK is nullable, so a release can have no support
   attached at all.
+- **Default support content seeded on first boot** (§12.9.7).
+  Fresh environments get a pre-populated `MISIC_CONDUCTOR` row
+  (12-block Kinyarwanda + English help card) so `/support/*`
+  never returns `data: null` on the mobile's first call. Ops
+  override via PATCH or by publishing a newer row; seeder is
+  idempotent and never overwrites.
 
 ---
 
@@ -2041,6 +2047,11 @@ Per-type extras:
    - Re-fetch in the background. If the server returns a row with a different `id` **or** a newer `updatedDate`, replace the cache and re-render.
 3. **No push.** Ops updates are picked up on the next launch.
 4. **TTL**: no hard limit from backend. Clients can set their own (say 24h) — refresh on next launch after that regardless of other signals.
+
+> **Fresh-deploy default.** The backend ships a seeded `MISIC_CONDUCTOR` support row on
+> first boot (ops label `misic-conductor-default`) so a fresh environment never returns
+> `data: null` on the mobile's first call. Ops override by PATCHing or publishing a newer
+> row; the seeder never overwrites.
 
 #### 12.9.8 Android renderer sketch
 
