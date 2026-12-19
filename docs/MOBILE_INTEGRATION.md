@@ -1862,39 +1862,64 @@ duplicate the logic per trigger; wire them all into one manager.
 
 Operators publish a JSON help/support blob per app. The mobile renders it as a
 list of typed blocks. The server stores a *schema version* alongside the content so
-future block types can land without breaking older clients: unknown types should be
-ignored on the mobile side (don't crash — just skip).
+future block types can land without breaking older clients: **unknown types must be
+ignored on the mobile side** (don't crash, don't show "unknown block" — just skip).
 
-**Public read (mobile) — two options:**
+#### 12.9.1 Endpoints (public — no auth)
 
-```
-GET /application/support/by-app/{appId}
-```
-
-- `appId` matches the `appName` you sent to `/application/checkUpdate` (e.g.
-  `MISIC_CONDUCTOR`).
-- Returns the **newest enabled** row for that app. `data` is `null` when none exists.
-- No auth required.
-- Simple but ignores release-specific pins.
+**Recommended — context-aware**
 
 ```
-GET /application/support/resolve?appName=…&packageName=…&countryCode=…&versionCode=…
+GET /application/support/resolve
+    ?appName=<MISIC_CONDUCTOR>
+    &packageName=<com.misic.conductor>
+    &countryCode=<rw>
+    &versionCode=<35>
 ```
 
-- Same inputs as `/application/checkUpdate`. Recommended path — one call, same tuple the
-  mobile already has.
-- Server resolves the effective release first and returns its pinned `supportId` row when
-  set. Otherwise falls back to the `by-app` lookup above. `null` when nothing matches.
-- No auth required.
-- Use this when the mobile wants the "right" support for the specific build it's running.
+| param | required | notes |
+|---|---|---|
+| `appName` | yes | Same value you send to `/application/checkUpdate`. |
+| `packageName` | no | Needed only so the server can resolve the exact release pin. Omit → falls back to the by-app lookup. |
+| `countryCode` | no | Same — required for the release pin. |
+| `versionCode` | no | Reserved — today unused in resolution (we resolve to the current latest enabled release for the tuple). Included so the API shape matches `/checkUpdate`. |
 
-**Response shape**
+Resolution order server-side:
+1. Find the current latest enabled release for `(appName, packageName, countryCode)`.
+2. If it carries a `supportId` → return that row.
+3. Otherwise → return the newest enabled `AppSupport` row where `appId == appName`.
+4. Nothing matches → `data: null`.
+
+**Simpler — by-app**
+
+```
+GET /application/support/by-app/<MISIC_CONDUCTOR>
+```
+
+Skips the release step entirely. Returns the newest enabled support row for the given
+`appId`. Use when you don't care about release-specific pins (today most apps won't).
+
+**Example — curl**
+
+```bash
+# Recommended path
+curl --location 'https://api-misic.galaxygroup.biz/parkingManager/application/support/resolve?appName=MISIC_CONDUCTOR&packageName=com.misic.conductor&countryCode=rw&versionCode=35'
+
+# Fallback path
+curl --location 'https://api-misic.galaxygroup.biz/parkingManager/application/support/by-app/MISIC_CONDUCTOR'
+```
+
+#### 12.9.2 Response shape
+
+Both endpoints return the same envelope. `data: null` when nothing matches.
 
 ```json
 {
   "success": true,
+  "message": "ok",
+  "timestamp": "2026-12-19T15:30:00Z",
   "data": {
-    "id": "abc123…",
+    "id": "abc123-…",
     "name": "misic-conductor-2026-H2",
     "appId": "MISIC_CONDUCTOR",
     "contentVersion": 1,
@@ -1902,54 +1927,132 @@ GET /application/support/resolve?appName=…&packageName=…&countryCode=…&ver
       "type": "rich_text",
       "version": 1,
       "content": [
-        { "type": "email", "value": "iaubain@yahoo.fr",     "display": "- iaubain@yahoo.fr" },
-        { "type": "email", "value": "support@misic.org.rw", "display": "- support@misic.org.rw" },
-        { "type": "text",  "value": "cg ukaduhamagara" },
-        { "type": "phone", "value": "+250 788 490 104",     "display": "+250 788 490 104" }
+        { "type": "heading",    "value": "MISIC Support",       "level": 1 },
+        { "type": "text",       "value": "Email us" },
+        { "type": "email",      "value": "iaubain@yahoo.fr",     "display": "iaubain@yahoo.fr" },
+        { "type": "email",      "value": "support@misic.org.rw", "display": "support@misic.org.rw" },
+        { "type": "line_break" },
+        { "type": "bold",       "value": "Or call" },
+        { "type": "phone",      "value": "+250788490104",        "display": "+250 788 490 104" },
+        { "type": "line_break" },
+        { "type": "text",       "value": "More info on our site:" },
+        { "type": "url",        "value": "https://misic.org.rw",  "display": "misic.org.rw" },
+        { "type": "image",      "value": "https://cdn.misic.org.rw/help-map.png", "alt": "Office map" },
+        { "type": "button",     "value": "https://wa.me/250788490104", "label": "Chat on WhatsApp" }
       ]
     },
     "enabled": true,
-    "createdDate": "...",
-    "updatedDate": "..."
+    "createdDate": "2026-12-15 10:00:00",
+    "updatedDate": "2026-12-19 15:00:00"
   }
 }
 ```
 
-**`content` envelope**
+**Row-level fields**
 
 | field | type | notes |
 |---|---|---|
-| `type` | string | Envelope type. Today always `"rich_text"`. New envelopes can be introduced later (e.g. `"faq"`, `"video"`); mobile should ignore unknown envelope types and fall back to showing a plain "see website" link. |
-| `version` | int | **Envelope schema version** — matches `contentVersion` on the row. Mobile branches on this to pick a renderer. v1 is defined below. |
-| `content` | array | Ordered list of blocks the mobile walks top-to-bottom. |
+| `id` | string | Stable id. Cache key on the mobile side. |
+| `name` | string | Ops-friendly label. Mobile should not surface it to users. |
+| `appId` | string | Echoes `appName`. |
+| `contentVersion` | int | Matches `content.version`. See rules below. |
+| `content` | object | The payload. See §12.9.3. |
+| `enabled` / `createdDate` / `updatedDate` | — | Audit. Mobile can use `updatedDate` to detect "has ops updated this since I cached it?". |
 
-**v1 block types** — each block has at least `type` + `value`; some have an optional `display` the UI should prefer over `value` for presentation.
+#### 12.9.3 `content` envelope
+
+| field | type | rule |
+|---|---|---|
+| `type` | string | Today always `"rich_text"`. **Unknown envelope types must be ignored** — render a plain "see our website" fallback and move on. |
+| `version` | int | Envelope schema version. Mobile picks its renderer on this; v1 is defined below. **Unknown versions must be ignored** — same fallback rule. |
+| `content` | array | Ordered list of blocks. Mobile walks it **top-to-bottom** and renders each. |
+
+#### 12.9.4 v1 block types
+
+Each block has at least `type` + `value`; a few have optional fields.
 
 | block `type` | fields | Android rendering | User interaction |
 |---|---|---|---|
 | `text` | `value` | `TextView` | none |
-| `email` | `value`, `display?` | `ClickableSpan` on `display ?: value` | open email client with `mailto:value` |
-| `phone` | `value`, `display?` | `ClickableSpan` on `display ?: value` | open dialer with `tel:value` |
-| `url` | `value`, `display?` | `ClickableSpan` on `display ?: value` | open browser to `value` |
+| `heading` | `value`, `level?` (1–4, default 2) | `TextView` larger / bold proportional to `level` | none |
 | `bold` | `value` | `TextView` with bold span | none |
-| `heading` | `value`, `level?` (1–4) | `TextView` larger / bold | none |
-| `line_break` | — | blank line between blocks | none |
-| `image` | `value` (image URL), `alt?` | `ImageView` with `contentDescription = alt` | none (tap to zoom optional) |
-| `button` | `value` (URL), `label` | material button | open `value` (URL / `tel:` / `mailto:`) |
+| `email` | `value`, `display?` | `TextView` with `ClickableSpan` on `display ?: value` | open email client with `mailto:value` |
+| `phone` | `value`, `display?` | `TextView` with `ClickableSpan` on `display ?: value` | open dialer with `tel:value` |
+| `url` | `value`, `display?` | `TextView` with `ClickableSpan` on `display ?: value` | open browser to `value` |
+| `line_break` | — | 8–16dp vertical gap | none |
+| `image` | `value` (image URL), `alt?` | `ImageView`; `contentDescription = alt`; `Picasso / Glide / Coil` fetches `value` | optional tap-to-zoom |
+| `button` | `value` (URL / `tel:` / `mailto:`), `label` | material button with `label` text | open `value` via implicit intent |
 
-**Fallback rule**: a block whose `type` is not recognised **must be silently skipped** — don't throw, don't show "unknown block". That's the forward-compat contract.
+**Field semantics**
 
-**Field details**
+- `value` — the data. Mobile **never parses or mutates it**; builds intents directly.
+- `display` — the string to **render** when it differs from `value`. E.g. phone `value: "+250788490104"` but `display: "+250 788 490 104"`. Always use `display ?: value` for presentation; use `value` for the intent.
+- `label` on buttons is user-visible; mandatory. If missing, skip the block.
+- `alt` on images drives accessibility (`contentDescription`); optional.
 
-- `value` — the data (email address, phone number, URL, text body). Always present on blocks that need it.
-- `display` — the string to render when it differs from `value`. E.g. phone `value: "+250788490104"` but `display: "+250 788 490 104"`. Use `display ?: value`.
-- For `email` / `phone` / `url` / `button` the mobile builds the appropriate intent from `value`; don't parse / mutate it client-side.
+#### 12.9.5 Rendering rules (hard contract)
 
-**When to fetch + cache**
+1. **Walk `content.content[]` top-to-bottom, render each block in order.** Do not re-order.
+2. **Unknown block `type` → silently skip.** No crash, no error badge, no "unsupported" placeholder.
+3. **Unknown envelope `type` or `version` → fall back to a plain "contact support on our website" screen.** Do not attempt to render.
+4. **Missing required field on a known type → skip that block.** E.g. `email` with no `value`, `button` with no `label`.
+5. **For clickable blocks (`email` / `phone` / `url` / `button`) build the intent from `value`, not `display`.** Example:
+   - `email` → `Intent(ACTION_SENDTO, "mailto:<value>")`
+   - `phone` → `Intent(ACTION_DIAL, "tel:<value>")`
+   - `url` / `button` → `Intent(ACTION_VIEW, Uri.parse(value))`
+6. **Images load async.** Use the app's standard image-loader (Coil / Glide / Picasso). On load failure, hide the block — don't show a broken placeholder.
+7. **`contentVersion` on the row is authoritative over `content.version` if they disagree.** Report the mismatch in telemetry; render as if it's the row's version.
 
-- On app launch, after `/mobileSettings`, hit `GET /application/support/by-app/{appId}`.
-- Cache in SharedPreferences / DB keyed by `id`. On a new app launch you can show the cached copy immediately, then re-fetch and swap if the server returned something with a different `updatedDate`.
-- No push — ops updates are visible on the next launch.
+#### 12.9.6 Error cases
+
+| HTTP | code | cause | mobile reaction |
+|---:|---|---|---|
+| 200 | — | success, body may have `data: null` | render cached copy if any, else show the "contact website" fallback |
+| 400 | `MARKETPLACE_PARAM_REQUIRED` | `appName` missing on `/resolve` | fix the call site (bug) |
+| 5xx | — | server unreachable | render cached copy; never block the UI |
+
+**Never block app features on a support fetch failure.** The screen is informational.
+
+#### 12.9.7 Mobile fetch + cache strategy
+
+1. **On cold launch**, after `/mobileSettings`, call `/application/support/resolve` with the same tuple used for `/checkUpdate`.
+2. **Cache** the whole `data` object keyed by `id` in SharedPreferences / Room. On subsequent launches:
+   - Show the cached copy immediately (don't flash the fallback).
+   - Re-fetch in the background. If the server returns a row with a different `id` **or** a newer `updatedDate`, replace the cache and re-render.
+3. **No push.** Ops updates are picked up on the next launch.
+4. **TTL**: no hard limit from backend. Clients can set their own (say 24h) — refresh on next launch after that regardless of other signals.
+
+#### 12.9.8 Android renderer sketch
+
+```kotlin
+fun render(container: LinearLayout, support: SupportDto) {
+    val envelope = support.content ?: return showFallback(container)
+    if (envelope.type != "rich_text" || envelope.version != 1) return showFallback(container)
+
+    envelope.content.forEach { block ->
+        when (block.type) {
+            "heading" -> container.addView(headingView(block.value, block.level ?: 2))
+            "text"    -> container.addView(textView(block.value))
+            "bold"    -> container.addView(boldView(block.value))
+            "email"   -> container.addView(linkView(block.display ?: block.value) {
+                startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${block.value}")))
+            })
+            "phone"   -> container.addView(linkView(block.display ?: block.value) {
+                startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${block.value}")))
+            })
+            "url"     -> container.addView(linkView(block.display ?: block.value) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(block.value)))
+            })
+            "image"   -> container.addView(imageView(block.value, block.alt))
+            "button"  -> block.label?.let { container.addView(buttonView(it) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(block.value)))
+            }) }
+            "line_break" -> container.addView(gapView())
+            else      -> { /* unknown — silently skip */ }
+        }
+    }
+}
+```
 
 ### 12.10 Admin surface (not called from mobile)
 
