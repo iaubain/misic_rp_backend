@@ -39,6 +39,9 @@ public record ParkingLogDto(
         Date balanceFetchedAt,
         Date nextInspectionDue,
         JsonNode actions,
+        JsonNode subscription,
+        Date subscriptionFetchedAt,
+        boolean hasActiveSubscription,
         Date createdDate,
         Date updatedDate
 ) {
@@ -65,6 +68,9 @@ public record ParkingLogDto(
                 pl.getBalanceFetchedAt(),
                 pl.getNextInspectionDue(),
                 pl.getActions(),
+                pl.getSubscription(),
+                pl.getSubscriptionFetchedAt(),
+                pl.hasActiveSubscription(),
                 pl.getCreatedDate(),
                 pl.getUpdatedDate()
         );

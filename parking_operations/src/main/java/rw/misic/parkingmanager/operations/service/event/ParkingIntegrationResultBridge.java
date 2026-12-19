@@ -7,9 +7,11 @@ import rw.misic.parkingmanager.integration_util.IntegrationCallResult;
 import rw.misic.parkingmanager.operations.models.database.parking_manager.ParkingLog;
 import rw.misic.parkingmanager.operations.repository.read.parking_manager.ParkingLogReadRepository;
 import rw.misic.parkingmanager.operations.service.loader.ParkingIntegrationTemplatesSeeder;
+import rw.misic.parkingmanager.utilities.UtilSerializer;
 import rw.misic.parkingmanager.utilities.event.DomainEvent;
 import rw.misic.parkingmanager.utilities.event.DomainEventHandler;
 import rw.misic.parkingmanager.utilities.event.DomainEventPublisher;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.util.Objects;
@@ -27,9 +29,10 @@ import java.util.Set;
 public class ParkingIntegrationResultBridge implements DomainEventHandler<IntegrationCallResult> {
 
     private static final Logger log = LoggerFactory.getLogger(ParkingIntegrationResultBridge.class);
-    private static final String SOURCE          = "parking_operations";
-    private static final String TYPE_BALANCE    = "parking.ops.balance";
-    private static final String TYPE_BILLING    = "parking.ops.billing";
+    private static final String SOURCE            = "parking_operations";
+    private static final String TYPE_BALANCE      = "parking.ops.balance";
+    private static final String TYPE_BILLING      = "parking.ops.billing";
+    private static final String TYPE_SUBSCRIPTION = "parking.ops.subscription";
 
     private final ParkingLogReadRepository readRepo;
     private final DomainEventPublisher events;
@@ -52,8 +55,33 @@ public class ParkingIntegrationResultBridge implements DomainEventHandler<Integr
             emitBalance(r);
         } else if (Objects.equals(r.templateName(), ParkingIntegrationTemplatesSeeder.TPL_RECORD_BILLING)) {
             emitBilling(r);
+        } else if (Objects.equals(r.templateName(), ParkingIntegrationTemplatesSeeder.TPL_SUBSCRIPTION_INQUIRY)) {
+            emitSubscription(r);
         }
         // other templates are not ours — ignore
+    }
+
+    private void emitSubscription(IntegrationCallResult r) {
+        ParkingLog pl = readRepo.findById(r.correlationId()).orElse(null);
+        if (pl == null) {
+            log.debug("subscription result {} — correlationId not a parking log, ignoring",
+                    r.correlationId());
+            return;
+        }
+        JsonNode body = r.success() ? parseJsonBody(r.responseBody()) : null;
+        ParkingSubscriptionFetchedEvent payload = new ParkingSubscriptionFetchedEvent(
+                pl.getId(), pl.getVehicleNumberPlate(),
+                body, r.success(), r.errorCode(), r.errorMessage());
+        events.publish(DomainEvent.of(TYPE_SUBSCRIPTION, SOURCE, pl.getId(), payload));
+    }
+
+    private static JsonNode parseJsonBody(String body) {
+        if (body == null || body.isBlank()) return null;
+        try {
+            return UtilSerializer.toJsonNode(UtilSerializer.fromJsonString(body, Object.class));
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private void emitBalance(IntegrationCallResult r) {

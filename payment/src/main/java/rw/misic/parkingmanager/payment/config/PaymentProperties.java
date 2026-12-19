@@ -13,6 +13,7 @@ public class PaymentProperties {
 
     private StatusCheck statusCheck = new StatusCheck();
     private Recon recon = new Recon();
+    private PostSettleRecheck postSettleRecheck = new PostSettleRecheck();
 
     /**
      * When {@code true}, accept any payment amount — a vehicle may pre-pay beyond its
@@ -82,5 +83,25 @@ public class PaymentProperties {
          *  over-match txns from other requests the same user made moments later. */
         private long matchStartOffsetMs = 12_000;
         private long matchEndOffsetMs = 30_000;
+    }
+
+    /**
+     * Post-payment dues re-check queue. When a payment flips to SUCCESS we enqueue a one-shot
+     * re-fetch of the vehicle's upstream dues ~40-60s later so {@code parking_logs.existing_balance}
+     * stays fresh while the car is still parked.
+     */
+    @Getter @Setter
+    public static class PostSettleRecheck {
+        /** Master kill switch. Keeps the scheduler + enqueue listener out of the context when off. */
+        private boolean enabled = true;
+        /** Only enqueue for parking-log-driven payments; casual-pay has no log to refresh. */
+        private long minDelayMs = 40_000;
+        private long maxDelayMs = 60_000;
+        /** How often the scheduler sweeps for due rows. */
+        private long tickFixedDelayMs = 10_000;
+        /** Max rows processed per tick. */
+        private int batchSize = 50;
+        /** Max attempts per row before we give up and delete it. */
+        private int maxAttempts = 1;
     }
 }

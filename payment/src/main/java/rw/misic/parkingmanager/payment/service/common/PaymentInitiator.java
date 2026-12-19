@@ -327,6 +327,14 @@ public class PaymentInitiator {
                 ApplicationException.badRequest("PAYMENT_PARKING_LOG_UNKNOWN",
                         "parking log " + parkingLogId + " not found"));
 
+        // Active subscription on the vehicle short-circuits — nothing is payable against this
+        // log regardless of charges or legacy balance. Any attempt is a "no payment required"
+        // refusal rather than a cap error so the mobile UX reads correctly.
+        if (pl.hasActiveSubscription()) {
+            throw ApplicationException.badRequest("PAYMENT_SUBSCRIPTION_ACTIVE",
+                    "vehicle has an active subscription; no payment required on log " + parkingLogId);
+        }
+
         // The row's existingBalance defaults to 0 until the async misic-get-vehicle-debt
         // listener populates it. If the mobile pays before that lands (very common on a
         // fresh park-in) or the async fetch failed silently, payableAmount is charges-only

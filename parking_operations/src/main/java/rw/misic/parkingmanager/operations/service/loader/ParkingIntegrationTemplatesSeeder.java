@@ -37,6 +37,7 @@ public class ParkingIntegrationTemplatesSeeder {
     public static final String TPL_GET_DEBT        = "misic-get-vehicle-debt";
     public static final String TPL_RECORD_BILLING  = "misic-record-parking-billing";
     public static final String TPL_GET_CONTACT     = "misic-get-vehicle-contact";
+    public static final String TPL_SUBSCRIPTION_INQUIRY = "misic-subscription-inquiry";
 
     public static final String URL_GET_DEBT =
             "http://197.243.18.7:20108/RequestsDispatcherV2/RequestsHandler";
@@ -45,6 +46,8 @@ public class ParkingIntegrationTemplatesSeeder {
     /** Same dispatcher host as debt; the cmd header selects which handler runs on the other side. */
     public static final String URL_GET_CONTACT =
             "http://197.243.18.7:20108/RequestsDispatcherV2/RequestsHandler";
+    public static final String URL_SUBSCRIPTION_INQUIRY =
+            "https://api-parking.galaxygroup.biz/api/v1/ticketManager/subscription/active?plate=${plateNumber}";
 
     private final IntegrationTemplateReadRepository templateReadRepo;
     private final IntegrationTemplateWriteRepository templateWriteRepo;
@@ -65,6 +68,7 @@ public class ParkingIntegrationTemplatesSeeder {
         seedGetDebt();
         seedRecordBilling();
         seedGetContact();
+        seedSubscriptionInquiry();
     }
 
     // Earlier boot-ups seeded debt + contact with bodyContentType="*/*" because that's what
@@ -236,6 +240,50 @@ public class ParkingIntegrationTemplatesSeeder {
                 linked(Map.entry("path", "$.code"), Map.entry("code", "BILLING_REJECTED"),
                         Map.entry("message", "upstream rejected the billing load"),
                         Map.entry("permanent", false))
+        );
+    }
+
+    /* -------------------- subscription inquiry -------------------- */
+
+    private void seedSubscriptionInquiry() {
+        if (templateReadRepo.findByName(TPL_SUBSCRIPTION_INQUIRY).isPresent()) return;
+        if (reviveIfSoftDeleted(TPL_SUBSCRIPTION_INQUIRY, URL_SUBSCRIPTION_INQUIRY,
+                subscriptionHeaders(), null, subscriptionSuccess(), parkingRetry(), null,
+                null, 10_000L, null)) return;
+
+        IntegrationTemplate t = new IntegrationTemplate();
+        t.setName(TPL_SUBSCRIPTION_INQUIRY);
+        t.setMethod("GET");
+        t.setUrlTemplate(URL_SUBSCRIPTION_INQUIRY);
+        t.setHeaders(UtilSerializer.toJsonNode(subscriptionHeaders()));
+        // GET — no body, no content type.
+        t.setTimeoutMs(10_000L);
+        t.setRetry(UtilSerializer.toJsonNode(parkingRetry()));
+        t.setSuccessCriteria(UtilSerializer.toJsonNode(subscriptionSuccess()));
+        // Pass-through: callers read the raw body (JSON object). No JSONPath remap.
+        t.setEnabled(true);
+        templateWriteRepo.save(t);
+        log.info("seeded integration template {}", TPL_SUBSCRIPTION_INQUIRY);
+    }
+
+    private static Object subscriptionHeaders() {
+        return linked(
+                Map.entry("Accept", "application/json"),
+                Map.entry("Content-Type", "application/json")
+        );
+    }
+
+    /**
+     * 200 + a non-null {@code $.plateNum} in the body means "has an active (or at least known)
+     * subscription record". 200 with a missing plateNum is a hit-but-no-subscription answer and
+     * must NOT be treated as success — the error-mapping path then classifies it.
+     */
+    private static Object subscriptionSuccess() {
+        return linked(
+                Map.entry("expectedStatus", List.of(200)),
+                Map.entry("bodyConditions", List.of(
+                        linked(Map.entry("path", "$.plateNum"), Map.entry("op", "IS_NOT_NULL"))
+                ))
         );
     }
 

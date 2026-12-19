@@ -236,11 +236,19 @@ none of them block the response.
     "parkingChargeId": null,
     "balanceFetchedAt": null,
     "nextInspectionDue": "2026-12-04T09:45:33.000Z",
+    "subscription": null,
+    "subscriptionFetchedAt": null,
+    "hasActiveSubscription": false,
     "createdDate": "2026-12-04 11:15:33",
     "updatedDate": "2026-12-04 11:15:33"
   }
 }
 ```
+
+**Subscription + balance async landing.** Both `existingBalance` + `subscription` get populated by async upstream calls fired on park-in. For a few seconds after the response:
+- `balanceFetchedAt` / `subscriptionFetchedAt` are both `null` → neither has landed yet. Treat the row as "waiting"; refetch after a couple of seconds for the real values.
+- `subscription` carries the raw upstream payload once the inquiry lands; `hasActiveSubscription` is a server-computed convenience boolean (`plateNum` matches + `status == "ACTIVE"` + `expirationTime >= now()`).
+- `hasActiveSubscription: true` → `payableAmount` is `0`. The mobile should either skip the payment screen or show "no payment required — subscription active".
 
 Status values you'll see:
 - `ONGOING` — happy path
@@ -290,6 +298,9 @@ Close a parking log. Charges are calculated synchronously and already present in
     "parkingChargeId": "<ticket uuid>",
     "balanceFetchedAt": "2026-12-04T09:15:35.112Z",
     "nextInspectionDue": "...",
+    "subscription": null,
+    "subscriptionFetchedAt": "2026-12-04T09:15:35.308Z",
+    "hasActiveSubscription": false,
     "createdDate": "2026-12-04 11:15:33",
     "updatedDate": "2026-12-04 13:12:08"
   }
@@ -501,6 +512,7 @@ a new UUID.
 | HTTP | code | meaning | mobile action |
 |---:|---|---|---|
 | 400 | `PAYMENT_OVERPAYMENT_NOT_ALLOWED` | amount exceeds the computed cap. Two shapes:<br>• **parking-log flow** → amount > `parkingLog.payableAmount`<br>• **casual flow** → amount > vehicle's outstanding debt, OR vehicle has credit/clean account | re-prompt with the capped amount or display the `message` verbatim |
+| 400 | `PAYMENT_SUBSCRIPTION_ACTIVE` | the vehicle has an active subscription (`parkingLog.hasActiveSubscription == true`). Nothing is payable against this log. | hide the payment screen or show "no payment required — subscription active" |
 | 400 | `PAYMENT_PARKING_LOG_UNKNOWN` | sent `parkingLogId` doesn't match a row | re-select the parking log or reload |
 | 409 | `PAYMENT_DUES_UNAVAILABLE` | can't reach the upstream debt service right now (casual flow only) | tell the user to retry in a moment |
 
@@ -1326,6 +1338,20 @@ uses it as the upstream correlation id.
   inspection auto-close interval, location probe staleness + cadence
   defaults, payment poll cadence, filemanager upload limits + allowed
   MIMEs. Fetch on launch, cache for the session.
+- **Vehicle subscription on park-in (§2.1)** — park-in now fans out
+  **two** async upstream calls: debt (existing) and
+  `misic-subscription-inquiry`. ParkingLogDto gains `subscription`
+  (raw upstream body), `subscriptionFetchedAt`, and the computed
+  `hasActiveSubscription` boolean. When `hasActiveSubscription` is
+  true, `payableAmount` short-circuits to `0` — new payment-cap error
+  code `PAYMENT_SUBSCRIPTION_ACTIVE` refuses attempts explicitly so
+  the UI can route to "no payment required".
+- **Post-settle dues refresh** — on every payment SUCCESS tied to a
+  parking log, the server queues a one-shot debt re-fetch 40-60s
+  later so `parkingLog.existingBalance` stays fresh while the car is
+  still ONGOING. Fire-and-forget; mobile just re-reads the log to
+  see the updated balance. Casual payments (no `parkingLogId`) are
+  skipped. Env-gated.
 
 ---
 

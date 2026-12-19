@@ -87,4 +87,11 @@ public class ParkingLogArch extends BaseEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "actions")
     private JsonNode actions;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "subscription")
+    private JsonNode subscription;
+
+    @Column(name = "subscription_fetched_at")
+    private Date subscriptionFetchedAt;
 }

@@ -125,6 +125,50 @@ public class ParkingLog extends BaseEntity {
     private JsonNode actions;
 
     /**
+     * Raw response body of the upstream {@code misic-subscription-inquiry} call fired on
+     * park-in. Shape:
+     * <pre>{@code { plateNum, status, subscriptionId, creationTime, expirationTime, locationId } }</pre>
+     * Null until the async call lands (or if it failed / returned no active subscription).
+     * {@link #hasActiveSubscription()} evaluates "active right now" from this blob; we deliberately
+     * do not persist a cached boolean — subscription validity is time-sensitive and would go stale.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "subscription")
+    private JsonNode subscription;
+
+    @Column(name = "subscription_fetched_at")
+    private Date subscriptionFetchedAt;
+
+    /**
+     * True only when the stored subscription blob matches this vehicle's plate, status is ACTIVE,
+     * and {@code expirationTime} hasn't passed yet. Re-evaluated on every call so an expired
+     * subscription naturally becomes non-active without a re-fetch.
+     */
+    @Transient
+    @JsonProperty(value = "hasActiveSubscription", access = JsonProperty.Access.READ_ONLY)
+    public boolean hasActiveSubscription() {
+        if (subscription == null || subscription.isNull()) return false;
+        String plate = textOrNull(subscription, "plateNum");
+        String status = textOrNull(subscription, "status");
+        String exp = textOrNull(subscription, "expirationTime");
+        if (plate == null || vehicleNumberPlate == null) return false;
+        if (!vehicleNumberPlate.equalsIgnoreCase(plate)) return false;
+        if (!"ACTIVE".equalsIgnoreCase(status)) return false;
+        if (exp == null) return false;
+        try {
+            return !java.time.Instant.parse(exp).isBefore(java.time.Instant.now());
+        } catch (java.time.format.DateTimeParseException ex) {
+            return false;
+        }
+    }
+
+    private static String textOrNull(JsonNode node, String field) {
+        if (node == null || !node.has(field) || node.get(field).isNull()) return null;
+        String v = node.get(field).asString();
+        return v == null || v.isBlank() ? null : v;
+    }
+
+    /**
      * How much the vehicle owes right now, combining the current stay with any pre-existing
      * balance on its account. Lives on the response only (never persisted); recomputed from
      * {@link #existingBalance} and {@link #parkingCharges} on each serialisation.
@@ -140,6 +184,10 @@ public class ParkingLog extends BaseEntity {
     @Transient
     @JsonProperty(value = "payableAmount", access = JsonProperty.Access.READ_ONLY)
     public BigDecimal getPayableAmount() {
+        // Active subscription short-circuits — the vehicle has already paid upstream for this
+        // window so neither the stay nor any pre-existing balance is on the hook here.
+        if (hasActiveSubscription()) return BigDecimal.ZERO;
+
         BigDecimal bal = existingBalance == null ? BigDecimal.ZERO : existingBalance;
         BigDecimal charges = parkingCharges == null ? BigDecimal.ZERO : parkingCharges;
         BigDecimal payable = charges.subtract(bal);  // works for both signs of bal
